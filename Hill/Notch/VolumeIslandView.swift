@@ -90,9 +90,10 @@ struct VolumeIslandView: View {
                 .frame(width: appIconSize, height: appIconSize)
                 .overlay {
                     Image(
-                        systemName: isMuted
-                            ? "speaker.slash.fill"
-                            : "speaker.wave.2.fill"
+                        systemName: SystemHUDControl.volume.symbolName(
+                            level: level,
+                            isMuted: isMuted
+                        )
                     )
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(
@@ -163,6 +164,7 @@ struct VolumeIslandView: View {
                         .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
+                    .modifier(VolumeHoverScale())
                     .accessibilityLabel(
                         isMuted ? "取消静音" : "静音"
                     )
@@ -185,6 +187,7 @@ struct VolumeIslandView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(level >= 0.995)
+                    .modifier(VolumeHoverScale())
                     .accessibilityLabel("重置为 100%")
                 }
                 .frame(width: 84)
@@ -243,6 +246,7 @@ struct VolumeIslandView: View {
         }
         .accessibilityLabel("输出设备")
         .help("切换系统输出设备")
+        .modifier(VolumeHoverScale())
     }
 
     private var appList: some View {
@@ -373,6 +377,7 @@ struct VolumeIslandView: View {
                         .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
+                    .modifier(VolumeHoverScale())
                     .accessibilityLabel(
                         app.isMuted ? "取消静音" : "静音"
                     )
@@ -394,6 +399,7 @@ struct VolumeIslandView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(app.volume >= 0.995)
+                    .modifier(VolumeHoverScale())
                     .accessibilityLabel("重置为 100%")
                 }
                 .frame(width: 84)
@@ -508,6 +514,7 @@ struct VolumeIslandView: View {
         }
         .accessibilityLabel("输出设备")
         .help("输出设备：\(appOutputName(for: app))")
+        .modifier(VolumeHoverScale())
     }
 
     private func appOutputName(
@@ -750,5 +757,21 @@ private struct GlassVolumeSlider: View {
     private func updateValue(at x: CGFloat, width: CGFloat) {
         let normalized = min(max(x / max(width, 1), 0), 1)
         value = Double(normalized)
+    }
+}
+
+private struct VolumeHoverScale: ViewModifier {
+    @State private var isHovering = false
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(isHovering ? 1.12 : 1)
+            .animation(
+                .spring(response: 0.28, dampingFraction: 0.5),
+                value: isHovering
+            )
+            .onHover { hovering in
+                isHovering = hovering
+            }
     }
 }

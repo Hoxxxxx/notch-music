@@ -269,7 +269,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         lockScreenPlaybackController = LockScreenPlaybackController(
             musicMonitor: musicMonitor,
             systemActivityMonitor: systemActivityMonitor,
-            appVolumeMixer: appVolumeMixer
+            appVolumeMixer: appVolumeMixer,
+            audioSpectrumMonitor: audioSpectrumMonitor
         )
         lockScreenPlaybackController?.start()
         configureStatusItem()

@@ -1,11 +1,20 @@
 import Combine
 import Foundation
+import MelismaKit
 
 struct LyricLine: Identifiable, Equatable, Sendable, Codable {
     let id: Int
     let start: TimeInterval
     let end: TimeInterval
     let text: String
+    let words: [LyricWord]?
+    var agent: String? = nil
+}
+
+struct LyricWord: Equatable, Sendable, Codable {
+    let text: String
+    let start: TimeInterval
+    let end: TimeInterval
 }
 
 struct SyncedLyrics: Equatable, Sendable, Codable {
@@ -38,6 +47,39 @@ struct SyncedLyrics: Equatable, Sendable, Codable {
             max((position - line.start) / (line.end - line.start), 0),
             1
         )
+    }
+
+    func fillProgress(for index: Int, at position: TimeInterval) -> Double {
+        guard lines.indices.contains(index) else { return 0 }
+        let line = lines[index]
+        guard let words = line.words, !words.isEmpty else {
+            return progress(for: index, at: position)
+        }
+
+        let counts = words.map {
+            Double(max($0.text.count, 1))
+        }
+        let total = counts.reduce(0, +)
+        guard total > 0 else {
+            return progress(for: index, at: position)
+        }
+
+        var filled = 0.0
+        for (word, count) in zip(words, counts) {
+            if position >= word.end {
+                filled += count
+            } else if position > word.start {
+                let duration = word.end - word.start
+                if duration > 0 {
+                    filled += count * (position - word.start) / duration
+                }
+                break
+            } else {
+                break
+            }
+        }
+
+        return min(max(filled / total, 0), 1)
     }
 }
 
@@ -74,6 +116,182 @@ enum LyricsError: Error, Sendable {
     case invalidResponse
 }
 
+enum LyricsMatch {
+    static func simplified(_ value: String) -> String {
+        value.applyingTransform(
+            StringTransform(rawValue: "Traditional-Simplified"),
+            reverse: false
+        ) ?? value
+    }
+
+    static func normalized(_ value: String) -> String {
+        let folded = simplified(value).folding(
+            options: [
+                .caseInsensitive,
+                .diacriticInsensitive,
+                .widthInsensitive
+            ],
+            locale: .current
+        )
+        var scalars = String.UnicodeScalarView()
+        for scalar in folded.unicodeScalars
+        where CharacterSet.alphanumerics.contains(scalar) {
+            scalars.append(scalar)
+        }
+        return String(scalars)
+    }
+
+    static func baseTitle(_ value: String) -> String {
+        var text = value
+            .replacingOccurrences(of: "（", with: "(")
+            .replacingOccurrences(of: "）", with: ")")
+            .replacingOccurrences(of: "【", with: "[")
+            .replacingOccurrences(of: "】", with: "]")
+        text = text.replacingOccurrences(
+            of: #"\([^)]*\)|\[[^\]]*\]"#,
+            with: "",
+            options: .regularExpression
+        )
+        for marker in [" feat. ", " ft. ", " featuring "] {
+            if let range = text.range(
+                of: marker,
+                options: .caseInsensitive
+            ) {
+                text = String(text[..<range.lowerBound])
+            }
+        }
+        if let range = text.range(
+            of: #"\s+[-–—－]\s+.*$"#,
+            options: .regularExpression
+        ) {
+            text = String(text[..<range.lowerBound])
+        }
+        return normalized(text)
+    }
+
+    static func artistAliases(_ value: String) -> [String] {
+        let separators = CharacterSet(
+            charactersIn: ",&/;、，／"
+        )
+        let tokens = value.lowercased()
+            .components(separatedBy: separators)
+            .flatMap { $0.components(separatedBy: " feat. ") }
+            .flatMap { $0.components(separatedBy: " ft. ") }
+            .flatMap { $0.components(separatedBy: " featuring ") }
+            .flatMap { $0.components(separatedBy: " with ") }
+            .map(normalized)
+            .filter { !$0.isEmpty }
+
+        var aliases = Set(tokens)
+        for token in tokens {
+            let latin = token.applyingTransform(
+                .mandarinToLatin,
+                reverse: false
+            ) ?? token
+            let normalizedLatin = normalized(latin)
+            if !normalizedLatin.isEmpty {
+                aliases.insert(normalizedLatin)
+            }
+        }
+        return Array(aliases)
+    }
+
+    static func artistMatches(
+        _ query: String,
+        _ candidate: String
+    ) -> Bool {
+        let wanted = artistAliases(query)
+        guard !wanted.isEmpty else { return false }
+        let available = artistAliases(candidate)
+        return wanted.contains { lhs in
+            available.contains { rhs in
+                if lhs == rhs { return true }
+                guard min(lhs.count, rhs.count) >= 3 else {
+                    return false
+                }
+                return lhs.contains(rhs) || rhs.contains(lhs)
+            }
+        }
+    }
+
+    static func versionTokens(_ value: String) -> Set<String> {
+        var fragments: [String] = []
+        let text = value as NSString
+        let patterns = [
+            #"[\(\[]([^\)\]]*)[\)\]]"#,
+            #"\s+[-–—－]\s+(.+)$"#
+        ]
+        for pattern in patterns {
+            guard let regex = try? NSRegularExpression(
+                pattern: pattern
+            ) else {
+                continue
+            }
+            let range = NSRange(
+                location: 0,
+                length: text.length
+            )
+            for match in regex.matches(in: value, range: range) {
+                let captured = match.range(at: 1)
+                guard captured.location != NSNotFound else {
+                    continue
+                }
+                fragments.append(text.substring(with: captured))
+            }
+        }
+
+        var tokens = Set<String>()
+        for fragment in fragments {
+            let folded = fragment.folding(
+                options: [
+                    .caseInsensitive,
+                    .diacriticInsensitive,
+                    .widthInsensitive
+                ],
+                locale: .current
+            )
+            for raw in folded.components(
+                separatedBy: CharacterSet.alphanumerics.inverted
+            ) {
+                let token = normalized(raw)
+                guard !token.isEmpty,
+                      !["feat", "ft", "with", "the", "from", "a", "an"]
+                        .contains(token)
+                else {
+                    continue
+                }
+                tokens.insert(token)
+            }
+        }
+        return tokens
+    }
+
+    static func containsCJK(_ value: String) -> Bool {
+        value.unicodeScalars.contains { scalar in
+            switch scalar.value {
+            case 0x3400...0x4DBF,
+                 0x4E00...0x9FFF,
+                 0xF900...0xFAFF:
+                return true
+            default:
+                return false
+            }
+        }
+    }
+
+    static func containsKana(_ value: String) -> Bool {
+        value.unicodeScalars.contains { scalar in
+            switch scalar.value {
+            case 0x3040...0x309F,
+                 0x30A0...0x30FF:
+                return true
+            default:
+                return false
+            }
+        }
+    }
+}
+
 struct LyricsProvider: Sendable {
     private static let userAgent: String = {
         let version = Bundle.main.object(
@@ -84,8 +302,12 @@ struct LyricsProvider: Sendable {
     private static let requestTimeout: TimeInterval = 30
     private static let maxAttempts = 3
     private static let maxRetryDelay: TimeInterval = 10
+    private let amll = AMLLTTMLProvider()
 
     func fetch(_ query: LyricsQuery) async throws -> LyricsPayload {
+        if let lyrics = await amll.fetch(query) {
+            return .synced(lyrics)
+        }
         let (tracks, reachedServer) = await candidates(for: query)
         guard reachedServer else { throw LyricsError.network }
         guard let track = bestMatch(
@@ -155,14 +377,8 @@ struct LyricsProvider: Sendable {
         return .empty
     }
 
-    private static let simplifiedChineseTransform =
-        StringTransform(rawValue: "Traditional-Simplified")
-
     private func simplifiedChinese(_ text: String) -> String {
-        text.applyingTransform(
-            Self.simplifiedChineseTransform,
-            reverse: false
-        ) ?? text
+        LyricsMatch.simplified(text)
     }
 
     private func simplifiedChinese(_ lyrics: SyncedLyrics) -> SyncedLyrics {
@@ -172,7 +388,15 @@ struct LyricsProvider: Sendable {
                     id: line.id,
                     start: line.start,
                     end: line.end,
-                    text: simplifiedChinese(line.text)
+                    text: simplifiedChinese(line.text),
+                    words: line.words?.map {
+                        LyricWord(
+                            text: simplifiedChinese($0.text),
+                            start: $0.start,
+                            end: $0.end
+                        )
+                    },
+                    agent: line.agent
                 )
             }
         )
@@ -226,7 +450,7 @@ struct LyricsProvider: Sendable {
         }
         let requestItems = items
 
-        guard Self.containsCJK(query.title) else {
+        guard LyricsMatch.containsCJK(query.title) else {
             let tracks = try await search(requestItems)
             guard tracks.isEmpty, !query.artist.isEmpty else {
                 return tracks
@@ -348,26 +572,34 @@ struct LyricsProvider: Sendable {
         in tracks: [LRCLIBTrack],
         query: LyricsQuery
     ) -> LRCLIBTrack? {
-        let title = Self.normalized(query.title)
-        let artist = Self.normalized(query.artist)
-        let expectsCJK = Self.containsCJK(query.title)
+        let title = LyricsMatch.baseTitle(query.title)
+        let expectsCJK = LyricsMatch.containsCJK(query.title)
+        let expectsKana = LyricsMatch.containsKana(query.title)
+        let queryVersions = LyricsMatch.versionTokens(query.title)
 
-        func score(_ track: LRCLIBTrack) -> Double {
+        let scored = tracks.map { track in
+            let artistMatch = LyricsMatch.artistMatches(
+                query.artist,
+                track.artistName
+            )
+            let titleMatch = !title.isEmpty
+                && LyricsMatch.baseTitle(track.trackName) == title
+            let trackVersions = LyricsMatch.versionTokens(track.trackName)
+
             var value = abs(track.duration - query.duration)
             if value > 6 {
                 value += 10
             }
-
-            if Self.normalized(track.trackName) != title {
-                value += 4
+            if !titleMatch {
+                value += 6
             }
-
-            let trackArtist = Self.normalized(track.artistName)
-            if !artist.isEmpty,
-               !trackArtist.isEmpty,
-               !trackArtist.contains(artist),
-               !artist.contains(trackArtist) {
-                value += 3
+            if !query.artist.isEmpty, !artistMatch {
+                value += 8
+            }
+            if !queryVersions.isEmpty,
+               !trackVersions.isEmpty,
+               queryVersions.isDisjoint(with: trackVersions) {
+                value += 12
             }
 
             if track.instrumental {
@@ -377,7 +609,10 @@ struct LyricsProvider: Sendable {
             let lyricText = [track.syncedLyrics, track.plainLyrics]
                 .compactMap { $0 }
                 .joined()
-            if expectsCJK, !Self.containsCJK(lyricText) {
+            if expectsCJK, !LyricsMatch.containsCJK(lyricText) {
+                value += 8
+            }
+            if !expectsKana, LyricsMatch.containsKana(lyricText) {
                 value += 8
             }
 
@@ -385,60 +620,48 @@ struct LyricsProvider: Sendable {
                 || track.lyricsfile?.isEmpty == false {
                 value -= 2
             }
-            return value
-        }
-
-        return tracks.min {
-            score($0) < score($1)
-        }
-    }
-
-    private static func normalized(_ value: String) -> String {
-        let converted = value.applyingTransform(
-            simplifiedChineseTransform,
-            reverse: false
-        ) ?? value
-        return converted
-            .folding(
-                options: [
-                    .caseInsensitive,
-                    .diacriticInsensitive,
-                    .widthInsensitive
-                ],
-                locale: .current
+            return (
+                track: track,
+                score: value,
+                artistMatch: artistMatch,
+                titleMatch: titleMatch
             )
-            .replacingOccurrences(of: " ", with: "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private static func containsCJK(_ value: String) -> Bool {
-        value.unicodeScalars.contains { scalar in
-            switch scalar.value {
-            case 0x3400...0x4DBF,
-                 0x4E00...0x9FFF,
-                 0xF900...0xFAFF:
-                return true
-            default:
-                return false
-            }
         }
+
+        let artistMatched = scored.filter(\.artistMatch)
+        var pool = artistMatched.isEmpty ? scored : artistMatched
+        let titleMatched = pool.filter(\.titleMatch)
+        if !titleMatched.isEmpty {
+            pool = titleMatched
+        }
+        return pool.min { $0.score < $1.score }?.track
     }
 }
 
 enum LyricsParser {
+    private struct WordBuilder {
+        var text: String
+        var start: TimeInterval?
+        var end: TimeInterval?
+    }
+
+    private struct LineBuilder {
+        var text: String
+        var start: TimeInterval?
+        var end: TimeInterval?
+        var words: [WordBuilder] = []
+        var agent: String?
+    }
+
     static func parse(
         lyricsfile: String,
         duration: TimeInterval
     ) -> SyncedLyrics? {
-        struct Builder {
-            var text = ""
-            var start: TimeInterval?
-            var end: TimeInterval?
-        }
-
-        var builders: [Builder] = []
-        var current: Builder?
+        var builders: [LineBuilder] = []
+        var current: LineBuilder?
         var inWords = false
+        var inLines = false
+        var pendingAgent: String?
 
         func flush() {
             guard let builder = current,
@@ -459,35 +682,60 @@ enum LyricsParser {
                 || rawLine.first == "\t"
 
             if trimmed.hasPrefix("- text:") {
-                guard !(inWords && isIndented) else { continue }
+                let text = unquote(
+                    String(trimmed.dropFirst("- text:".count))
+                        .trimmingCharacters(in: .whitespaces)
+                )
+                if inWords, isIndented {
+                    current?.words.append(WordBuilder(text: text))
+                    continue
+                }
                 flush()
-                let text = String(
-                    trimmed.dropFirst("- text:".count)
-                )
-                current = Builder(
-                    text: unquote(text.trimmingCharacters(
-                        in: .whitespaces
-                    ))
-                )
+                current = LineBuilder(text: text, agent: pendingAgent)
+                pendingAgent = nil
                 inWords = false
+            } else if inLines, trimmed.hasPrefix("- agent:") {
+                pendingAgent = unquote(
+                    String(trimmed.dropFirst("- agent:".count))
+                        .trimmingCharacters(in: .whitespaces)
+                )
+            } else if inLines, trimmed.hasPrefix("agent:") {
+                let value = unquote(
+                    String(trimmed.dropFirst("agent:".count))
+                        .trimmingCharacters(in: .whitespaces)
+                )
+                if !inWords, current != nil {
+                    current?.agent = value
+                } else {
+                    pendingAgent = value
+                }
+            } else if trimmed == "lines:" {
+                inLines = true
             } else if trimmed == "words:" {
                 inWords = true
             } else if trimmed.hasPrefix("start_ms:") {
-                guard !inWords else { continue }
-                current?.start = milliseconds(after: "start_ms:", in: trimmed)
+                let value = milliseconds(after: "start_ms:", in: trimmed)
+                if inWords {
+                    if let index = current?.words.indices.last {
+                        current?.words[index].start = value
+                    }
+                } else {
+                    current?.start = value
+                }
             } else if trimmed.hasPrefix("end_ms:") {
-                guard !inWords else { continue }
-                current?.end = milliseconds(after: "end_ms:", in: trimmed)
+                let value = milliseconds(after: "end_ms:", in: trimmed)
+                if inWords {
+                    if let index = current?.words.indices.last {
+                        current?.words[index].end = value
+                    }
+                } else {
+                    current?.end = value
+                }
             }
         }
         flush()
 
-        return buildLines(
-            from: builders.map {
-                (text: $0.text, start: $0.start, end: $0.end)
-            },
-            duration: duration
-        )
+        return buildLines(from: builders, duration: duration)
     }
 
     static func parse(
@@ -559,7 +807,9 @@ enum LyricsParser {
                     id: index,
                     start: entry.start,
                     end: end,
-                    text: entry.text
+                    text: entry.text,
+                    words: nil,
+                    agent: nil
                 )
             )
         }
@@ -567,7 +817,7 @@ enum LyricsParser {
     }
 
     private static func buildLines(
-        from builders: [(text: String, start: TimeInterval?, end: TimeInterval?)],
+        from builders: [LineBuilder],
         duration: TimeInterval
     ) -> SyncedLyrics? {
         let timed = builders.filter { $0.start != nil }
@@ -596,11 +846,46 @@ enum LyricsParser {
                     id: index,
                     start: start,
                     end: end,
-                    text: builder.text
+                    text: builder.text,
+                    words: makeWords(
+                        builder.words,
+                        lineStart: start,
+                        lineEnd: end
+                    ),
+                    agent: builder.agent
                 )
             )
         }
         return lines.isEmpty ? nil : SyncedLyrics(lines: lines)
+    }
+
+    private static func makeWords(
+        _ builders: [WordBuilder],
+        lineStart: TimeInterval,
+        lineEnd: TimeInterval
+    ) -> [LyricWord]? {
+        let timed = builders.compactMap { builder -> (WordBuilder, TimeInterval)? in
+            guard let start = builder.start,
+                  !builder.text.isEmpty else {
+                return nil
+            }
+            return (builder, start)
+        }
+        guard !timed.isEmpty else { return nil }
+
+        return timed.enumerated().map { index, item in
+            let start = min(max(item.1, lineStart), lineEnd)
+            let nextStart = timed.indices.contains(index + 1)
+                ? timed[index + 1].1
+                : nil
+            var end = item.0.end ?? nextStart ?? lineEnd
+            end = min(max(end, start), lineEnd)
+            return LyricWord(
+                text: item.0.text,
+                start: start,
+                end: end
+            )
+        }
     }
 
     private static func estimatedEnd(
@@ -636,6 +921,450 @@ enum LyricsParser {
             return value
         }
         return String(value.dropFirst().dropLast())
+    }
+}
+
+// MARK: - AMLL TTML DB
+
+/// Reads the community-maintained AMLL TTML DB directly from GitHub.
+/// The repository publishes a JSONL index and AMLL-compatible TTML files.
+/// TTML is decoded with MelismaKit, then reduced to the app's line/word model.
+struct AMLLTTMLProvider: Sendable {
+    func fetch(_ query: LyricsQuery) async -> SyncedLyrics? {
+        guard !query.title.isEmpty, query.duration > 0 else { return nil }
+        guard let entries = try? await AMLLTTMLIndex.shared.load() else {
+            return nil
+        }
+        let candidates = Self.candidates(in: entries, query: query)
+        guard !candidates.isEmpty else { return nil }
+
+        let tolerance = max(
+            4,
+            min(10, query.duration * 0.03)
+        )
+        var best: (lyrics: SyncedLyrics, delta: TimeInterval)?
+
+        for entry in candidates.prefix(5) {
+            if Task.isCancelled { return nil }
+            guard let data = await Self.downloadTTML(entry.rawLyricFile),
+                  let document = try? MelismaKit.TTMLDecoder().decode(data)
+            else {
+                continue
+            }
+
+            let maximum = document.groups.map {
+                max($0.main.range.end, $0.background?.range.end ?? 0)
+            }.max() ?? 0
+            let duration = max(document.duration, maximum)
+            let delta = abs(duration - query.duration)
+            guard delta <= tolerance else { continue }
+
+            let lyrics = Self.syncedLyrics(from: document)
+            guard !lyrics.lines.isEmpty else { continue }
+
+            if best == nil || delta < best!.delta {
+                best = (lyrics, delta)
+            }
+            if delta <= 5 { break }
+        }
+
+        return best?.lyrics
+    }
+
+    private static func candidates(
+        in entries: [AMLLTTMLIndexEntry],
+        query: LyricsQuery
+    ) -> [AMLLTTMLIndexEntry] {
+        let title = LyricsMatch.baseTitle(query.title)
+        guard !title.isEmpty else { return [] }
+        let queryVersions = LyricsMatch.versionTokens(query.title)
+        let album = LyricsMatch.normalized(query.album)
+        var scored: [(entry: AMLLTTMLIndexEntry, score: Double)] = []
+
+        for entry in entries {
+            guard entry.musicNames
+                .map(LyricsMatch.baseTitle)
+                .contains(title) else {
+                continue
+            }
+
+            let entryVersions = Set(
+                entry.musicNames.flatMap(LyricsMatch.versionTokens)
+            )
+            if !queryVersions.isEmpty,
+               !entryVersions.isEmpty,
+               queryVersions.isDisjoint(with: entryVersions) {
+                continue
+            }
+
+            let artistMatch = entry.artists.contains {
+                LyricsMatch.artistMatches(query.artist, $0)
+            }
+
+            let entryAlbums = entry.albums.map(LyricsMatch.normalized)
+            let albumMatch = !album.isEmpty && entryAlbums.contains { candidate in
+                if candidate == album { return true }
+                guard min(candidate.count, album.count) >= 2 else {
+                    return false
+                }
+                return candidate.contains(album) || album.contains(candidate)
+            }
+
+            if !query.artist.isEmpty, !artistMatch, !albumMatch {
+                continue
+            }
+
+            var score = artistMatch ? 0.0 : 5.0
+            if !query.album.isEmpty, !albumMatch { score += 1 }
+            if entry.appleMusicID != nil { score -= 0.1 }
+            scored.append((entry, score))
+        }
+
+        return scored
+            .sorted { $0.score < $1.score }
+            .map(\.entry)
+    }
+
+    private static func syncedLyrics(
+        from document: MelismaKit.LyricsDocument
+    ) -> SyncedLyrics {
+        var agentTypes: [String: String] = [:]
+        for (key, values) in document.metadata {
+            let prefix = "agent."
+            let suffix = ".type"
+            guard key.hasPrefix(prefix),
+                  key.hasSuffix(suffix),
+                  let type = values.last?.lowercased()
+            else {
+                continue
+            }
+            let id = String(
+                key.dropFirst(prefix.count).dropLast(suffix.count)
+            )
+            agentTypes[id] = type
+        }
+        let hasAgentMetadata = !agentTypes.isEmpty
+        var lines: [LyricLine] = []
+
+        for group in document.groups {
+            let line = group.main
+            guard !line.isBackground else { continue }
+
+            let start = line.range.start
+            let end = line.range.end
+            guard start.isFinite, end.isFinite else { continue }
+
+            let text = LyricsMatch.simplified(line.text)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { continue }
+
+            var words: [LyricWord]?
+            if line.hasEffectiveWordTiming {
+                let mapped = line.words.compactMap { word -> LyricWord? in
+                    guard !word.text.isEmpty,
+                          word.range.start.isFinite,
+                          word.range.end.isFinite else {
+                        return nil
+                    }
+                    let wordStart = max(0, word.range.start)
+                    return LyricWord(
+                        text: LyricsMatch.simplified(word.text),
+                        start: wordStart,
+                        end: max(word.range.end, wordStart)
+                    )
+                }
+                if !mapped.isEmpty {
+                    words = mapped
+                }
+            }
+
+            let clampedStart = max(0, start)
+            let agent: String?
+            if line.agent.isEmpty {
+                agent = nil
+            } else if hasAgentMetadata {
+                agent = agentTypes[line.agent] == "person"
+                    ? line.agent
+                    : nil
+            } else {
+                agent = line.agent
+            }
+            lines.append(
+                LyricLine(
+                    id: lines.count,
+                    start: clampedStart,
+                    end: max(end, clampedStart + 0.01),
+                    text: text,
+                    words: words,
+                    agent: agent
+                )
+            )
+        }
+
+        return SyncedLyrics(lines: lines)
+    }
+
+    fileprivate static func fetchData(
+        _ url: URL,
+        timeout: TimeInterval = 8
+    ) async throws -> Data {
+        var request = URLRequest(url: url)
+        request.timeoutInterval = timeout
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue(
+            "Hill (https://github.com/Hoxxxxx/notch-music)",
+            forHTTPHeaderField: "User-Agent"
+        )
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else {
+            throw LyricsError.invalidResponse
+        }
+        return data
+    }
+
+    private static func downloadTTML(_ file: String) async -> Data? {
+        let path = file.hasPrefix("raw-lyrics/")
+            ? file
+            : "raw-lyrics/\(file)"
+        let encoded = path
+            .split(separator: "/", omittingEmptySubsequences: false)
+            .map {
+                String($0).addingPercentEncoding(
+                    withAllowedCharacters: .urlPathAllowed
+                ) ?? String($0)
+            }
+            .joined(separator: "/")
+        let bases = [
+            "https://raw.githubusercontent.com/amll-dev/amll-ttml-db/main/",
+            "https://cdn.jsdelivr.net/gh/amll-dev/amll-ttml-db@main/"
+        ]
+        for base in bases {
+            if Task.isCancelled { return nil }
+            guard let url = URL(string: base + encoded) else { continue }
+            if let data = try? await fetchData(url) {
+                return data
+            }
+        }
+        return nil
+    }
+}
+
+struct AMLLTTMLIndexEntry: Sendable {
+    let musicNames: [String]
+    let artists: [String]
+    let albums: [String]
+    let appleMusicID: String?
+    let rawLyricFile: String
+}
+
+actor AMLLTTMLIndex {
+    static let shared = AMLLTTMLIndex()
+
+    private var entries: [AMLLTTMLIndexEntry]?
+    private var loadedAt: Date?
+    private var refresh: Task<[AMLLTTMLIndexEntry], Error>?
+    private var retryAfter: Date?
+    private let cacheURL: URL?
+
+    private static let ttl: TimeInterval = 7 * 24 * 60 * 60
+    private static let retryDelay: TimeInterval = 10 * 60
+
+    init() {
+        cacheURL = Self.makeCacheURL()
+    }
+
+    func load() async throws -> [AMLLTTMLIndexEntry] {
+        if entries == nil, let cached = Self.readCache(cacheURL) {
+            entries = cached.entries
+            loadedAt = cached.savedAt
+        }
+        if let entries,
+           let loadedAt,
+           Date().timeIntervalSince(loadedAt) < Self.ttl {
+            return entries
+        }
+        if let retryAfter, Date() < retryAfter {
+            if let entries { return entries }
+            throw LyricsError.network
+        }
+        if let refresh {
+            return try await refresh.value
+        }
+
+        let task = Task {
+            try await Self.loadFromNetwork(cacheURL: cacheURL)
+        }
+        refresh = task
+        do {
+            let loaded = try await task.value
+            entries = loaded
+            loadedAt = Date()
+            retryAfter = nil
+            refresh = nil
+            return loaded
+        } catch {
+            refresh = nil
+            retryAfter = Date().addingTimeInterval(Self.retryDelay)
+            if let entries { return entries }
+            throw error
+        }
+    }
+
+    private static func loadFromNetwork(
+        cacheURL: URL?
+    ) async throws -> [AMLLTTMLIndexEntry] {
+        let urls = [
+            "https://raw.githubusercontent.com/amll-dev/amll-ttml-db/main/metadata/raw-lyrics-index.jsonl",
+            "https://cdn.jsdelivr.net/gh/amll-dev/amll-ttml-db@main/metadata/raw-lyrics-index.jsonl"
+        ].compactMap(URL.init(string:))
+
+        var lastError: Error?
+        for url in urls {
+            do {
+                let data = try await AMLLTTMLProvider.fetchData(
+                    url,
+                    timeout: 10
+                )
+                let parsed = parse(data)
+                guard !parsed.isEmpty else {
+                    throw LyricsError.invalidResponse
+                }
+                if let cacheURL {
+                    try? data.write(to: cacheURL, options: .atomic)
+                }
+                return parsed
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError ?? LyricsError.network
+    }
+
+    private static func parse(_ data: Data) -> [AMLLTTMLIndexEntry] {
+        let decoder = JSONDecoder()
+        var entries: [AMLLTTMLIndexEntry] = []
+        entries.reserveCapacity(4_000)
+
+        for line in data.split(separator: 0x0A) {
+            guard !line.isEmpty,
+                  let raw = try? decoder.decode(
+                      AMLLTTMLRawEntry.self,
+                      from: Data(line)
+                  ) else {
+                continue
+            }
+            var metadata: [String: [String]] = [:]
+            for pair in raw.metadata {
+                metadata[pair.key, default: []].append(
+                    contentsOf: pair.values
+                )
+            }
+            let names = values("musicName", in: metadata)
+            let artists = values("artists", in: metadata)
+            let albums = values("album", in: metadata)
+            let file = raw.rawLyricFile.trimmingCharacters(
+                in: .whitespacesAndNewlines
+            )
+            guard !names.isEmpty, !file.isEmpty else { continue }
+            entries.append(
+                AMLLTTMLIndexEntry(
+                    musicNames: names,
+                    artists: artists,
+                    albums: albums,
+                    appleMusicID: values(
+                        "appleMusicId",
+                        in: metadata
+                    ).first,
+                    rawLyricFile: file
+                )
+            )
+        }
+        return entries
+    }
+
+    private static func values(
+        _ key: String,
+        in metadata: [String: [String]]
+    ) -> [String] {
+        (metadata[key] ?? []).filter {
+            !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
+    private static func readCache(
+        _ url: URL?
+    ) -> (entries: [AMLLTTMLIndexEntry], savedAt: Date)? {
+        guard let url,
+              let data = try? Data(contentsOf: url) else {
+            return nil
+        }
+        let entries = parse(data)
+        guard !entries.isEmpty else { return nil }
+        let attributes = try? FileManager.default.attributesOfItem(
+            atPath: url.path
+        )
+        let savedAt = attributes?[.modificationDate] as? Date
+        return (entries, savedAt ?? .distantPast)
+    }
+
+    private static func makeCacheURL() -> URL? {
+        guard let base = FileManager.default.urls(
+            for: .cachesDirectory,
+            in: .userDomainMask
+        ).first else {
+            return nil
+        }
+        let directory = base
+            .appendingPathComponent(
+                Bundle.main.bundleIdentifier ?? "Hill",
+                isDirectory: true
+            )
+            .appendingPathComponent("Lyrics", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(
+                at: directory,
+                withIntermediateDirectories: true
+            )
+        } catch {
+            return nil
+        }
+        return directory.appendingPathComponent("amll-ttml-index.jsonl")
+    }
+}
+
+private struct AMLLTTMLRawEntry: Decodable {
+    let metadata: [AMLLTTMLMetadataPair]
+    let rawLyricFile: String
+}
+
+private struct AMLLTTMLMetadataPair: Decodable {
+    let key: String
+    let values: [String]
+
+    init(from decoder: Decoder) throws {
+        var container = try decoder.unkeyedContainer()
+        key = try container.decode(String.self)
+        switch try container.decode(AMLLTTMLMetadataValue.self) {
+        case .string(let text):
+            values = [text]
+        case .strings(let texts):
+            values = texts
+        }
+    }
+}
+
+private enum AMLLTTMLMetadataValue: Decodable {
+    case string(String)
+    case strings([String])
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if let text = try? container.decode(String.self) {
+            self = .string(text)
+        } else {
+            self = .strings(try container.decode([String].self))
+        }
     }
 }
 

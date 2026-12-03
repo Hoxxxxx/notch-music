@@ -347,6 +347,8 @@ enum LightingHUDSettings {
 }
 
 struct SoundOutputDevice {
+    static let deviceSymbolName = "hifispeaker.and.homepodmini.fill"
+
     enum Kind {
         case airPods
         case airPodsMax

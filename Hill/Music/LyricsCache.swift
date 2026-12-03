@@ -95,6 +95,6 @@ actor LyricsDiskCache {
         } catch {
             return nil
         }
-        return directory.appendingPathComponent("lyrics.json")
+        return directory.appendingPathComponent("lyrics-v4.json")
     }
 }

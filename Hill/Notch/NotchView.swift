@@ -227,7 +227,7 @@ private enum NotchContentPage: String, CaseIterable, Identifiable {
         case .calendar:
             return "calendar"
         case .volume:
-            return "speaker.wave.2.fill"
+            return SoundOutputDevice.deviceSymbolName
         }
     }
 }
@@ -264,9 +264,14 @@ struct NotchView: View {
     let onOpenSettings: () -> Void
 
     @StateObject private var lyricsController = LyricsController()
+    @StateObject private var lyricsSurface =
+        HillLyricsSurface(playsEntryAnimation: false)
+    @ObservedObject private var lyricsStyle =
+        LyricsStyleSettingsStore.notch
     @State private var scrubPosition: TimeInterval?
     @State private var showsVolumeSlider = false
     @State private var musicPane = MusicPane.player
+    @State private var artworkGlowVisible = false
     @State private var selectedContentPage = NotchContentPage.music
     @State private var contentPageTransitionDirection =
         ContentPageTransitionDirection.forward
@@ -344,7 +349,7 @@ struct NotchView: View {
     private struct EmptyStatePresentation {
         let title: String
         let description: String
-        let icon: String
+        let icon: String?
         let actionTitle: String
         let action: () -> Void
     }
@@ -554,9 +559,8 @@ struct NotchView: View {
                             .brightness(0.06)
                             .blur(radius: 6)
                             .opacity(
-                                panelState.isExpanded
-                                    ? 0.60
-                                    : 0
+                                (panelState.isExpanded ? 0.60 : 0)
+                                    * (artworkGlowVisible ? 1 : 0)
                             )
                             .blendMode(.screen)
                             .offset(
@@ -564,8 +568,6 @@ struct NotchView: View {
                                 y: glowOffset.y
                             )
                     }
-                    .id(snapshot.trackID)
-                    .transition(.opacity)
                     .frame(width: size.width, height: size.height)
                     .mask {
                         Rectangle()
@@ -590,13 +592,23 @@ struct NotchView: View {
                     )
                     .opacity(contentPageOpacity(for: .music))
                     .animation(
-                        .easeInOut(duration: 0.46),
-                        value: snapshot.trackID
-                    )
-                    .animation(
                         artworkAnimation,
                         value: panelState.isExpanded
                     )
+                    .task(id: snapshot.trackID) {
+                        artworkGlowVisible = false
+                        try? await Task.sleep(
+                            nanoseconds: 320_000_000
+                        )
+                        guard !Task.isCancelled else { return }
+                        withAnimation(
+                            reduceMotion
+                                ? .easeOut(duration: 0.12)
+                                : trackArtworkAnimation
+                        ) {
+                            artworkGlowVisible = true
+                        }
+                    }
                     .allowsHitTesting(false)
                 }
 
@@ -2062,15 +2074,22 @@ struct NotchView: View {
             ZStack(alignment: .topLeading) {
                 if let snapshot = musicMonitor.snapshot {
                     if musicPane == .lyrics {
-                        MusicLyricsView(
+                        HillLyricsView(
                             snapshot: snapshot,
                             state: lyricsController.state,
                             width: musicWidth,
                             height: NotchLayout.compactExpandedHeight
                                 - NotchLayout.expandedTopPadding
                                 - (fullHeightLyrics
-                                    ? 0
+                                    ? 3
                                     : NotchLayout.expandedBottomPadding),
+                            fillsHeight: true,
+                            topFadeHeight: fullHeightLyrics ? 6 : 0,
+                            bottomFadeHeight: fullHeightLyrics ? 6 : 0,
+                            animation: lyricsStyle.configuration(
+                                base: .notch
+                            ),
+                            surface: lyricsSurface,
                             onBack: {
                                 withAnimation(
                                     .easeInOut(duration: 0.24)
@@ -2354,6 +2373,7 @@ struct NotchView: View {
                 systemName: "backward.fill",
                 label: "上一首",
                 tint: bottomBackground,
+                slideDirection: -1,
                 action: musicMonitor.previousTrack
             )
 
@@ -2373,6 +2393,7 @@ struct NotchView: View {
                 systemName: "forward.fill",
                 label: "下一首",
                 tint: bottomBackground,
+                slideDirection: 1,
                 action: musicMonitor.nextTrack
             )
 
@@ -2560,20 +2581,7 @@ struct NotchView: View {
                     .resizable()
                     .aspectRatio(contentMode: .fill)
             } else {
-                ZStack {
-                    LinearGradient(
-                        colors: [
-                            Color.white.opacity(0.15),
-                            Color.white.opacity(0.04)
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-
-                    Image(systemName: "music.note")
-                        .font(.system(size: 24, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.56))
-                }
+                ArtworkPlaceholderNote(size: size)
             }
         }
         .frame(width: size, height: size)
@@ -2583,13 +2591,6 @@ struct NotchView: View {
                 style: .continuous
             )
         )
-        .overlay {
-            RoundedRectangle(
-                cornerRadius: panelState.isExpanded ? 12 : 6,
-                style: .continuous
-            )
-                .stroke(Color.white.opacity(0.10), lineWidth: 0.5)
-        }
     }
 
     private var emptyState: some View {
@@ -2597,12 +2598,18 @@ struct NotchView: View {
 
         return HStack(spacing: 14) {
             ZStack {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(Color.white.opacity(0.08))
+                if let icon = presentation.icon {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(Color.white.opacity(0.08))
 
-                Image(systemName: presentation.icon)
-                    .font(.system(size: 23, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.66))
+                    Image(systemName: icon)
+                        .font(.system(size: 23, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.66))
+                } else {
+                    Image(systemName: "music.note")
+                        .font(.system(size: 23, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.66))
+                }
             }
             .frame(width: 64, height: 64)
 
@@ -2632,7 +2639,7 @@ struct NotchView: View {
             return EmptyStatePresentation(
                 title: "连接 Apple Music",
                 description: "授权后，刘海会显示当前播放的歌曲。",
-                icon: "link",
+                icon: nil,
                 actionTitle: "连接",
                 action: { musicMonitor.connect() }
             )
@@ -2650,7 +2657,7 @@ struct NotchView: View {
             return EmptyStatePresentation(
                 title: "Apple Music 未运行",
                 description: "播放音乐后会自动显示在这里。",
-                icon: "music.note",
+                icon: nil,
                 actionTitle: "打开 Apple Music",
                 action: { musicMonitor.openAppleMusic() }
             )
@@ -2667,7 +2674,7 @@ struct NotchView: View {
         return EmptyStatePresentation(
             title: "没有正在播放的音乐",
             description: "在 Apple Music 中选择一首歌曲。",
-            icon: "waveform",
+            icon: nil,
             actionTitle: "刷新",
             action: { musicMonitor.refreshNow() }
         )
@@ -2684,5 +2691,18 @@ struct NotchView: View {
             return String(format: "%d:%02d:%02d", hours, minutes, seconds)
         }
         return String(format: "%d:%02d", minutes, seconds)
+    }
+}
+
+struct ArtworkPlaceholderNote: View {
+    let size: CGFloat
+
+    var body: some View {
+        Image(systemName: "music.note")
+            .resizable()
+            .scaledToFit()
+            .foregroundStyle(Color.white.opacity(0.66))
+            .frame(width: size * 0.42, height: size * 0.42)
+            .frame(width: size, height: size)
     }
 }

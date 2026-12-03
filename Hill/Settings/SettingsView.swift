@@ -158,6 +158,11 @@ struct SettingsView: View {
     @EnvironmentObject private var appVolumeMixer: AppVolumeMixer
     @StateObject private var lockScreenPreviewModel =
         LockScreenPlaybackModel()
+    @ObservedObject private var notchLyricsStyle =
+        LyricsStyleSettingsStore.notch
+    @ObservedObject private var lockScreenLyricsStyle =
+        LyricsStyleSettingsStore.lockScreen
+    @State private var lyricsStyleScope: LyricsStyleScope = .notch
     @AppStorage(SystemHUDSettings.style)
     private var systemHUDStyleRaw = SystemHUDStyle.customOSD.rawValue
     @AppStorage(SystemHUDSettings.volumeEnabled)
@@ -414,6 +419,10 @@ struct SettingsView: View {
                 VStack(spacing: 12) {
                     glassCard {
                         musicSection
+                    }
+
+                    glassCard {
+                        lyricsStyleSection
                     }
 
                     glassCard {
@@ -1357,6 +1366,125 @@ struct SettingsView: View {
         }
     }
 
+    private var lyricsStyleSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            sectionHeader(
+                title: "歌词样式",
+                systemImage: "textformat.size"
+            )
+
+            Text("分别调整刘海与锁屏歌词的字号、动画和附加效果。")
+                .settingsCaption()
+
+            Picker("", selection: $lyricsStyleScope) {
+                ForEach(LyricsStyleScope.allCases) { scope in
+                    Text(scope.title).tag(scope)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+
+            LyricsStylePreview(
+                animation: activeLyricsStyle.configuration(
+                    base: lyricsStyleScope == .notch ? .notch : .compact
+                )
+            )
+
+            lyricsStyleSlider(
+                title: "字号",
+                value: lyricsStyleBinding(\.fontSize),
+                range: 12...28,
+                step: 0.5,
+                valueText: String(
+                    format: "%.1f pt",
+                    activeLyricsStyle.fontSize
+                )
+            )
+
+            lyricsStyleSlider(
+                title: "弹簧时长",
+                value: lyricsStyleBinding(\.springDuration),
+                range: 0.3...1.2,
+                step: 0.05,
+                valueText: String(
+                    format: "%.2f s",
+                    activeLyricsStyle.springDuration
+                )
+            )
+
+            lyricsStyleSlider(
+                title: "回弹",
+                value: lyricsStyleBinding(\.springBounce),
+                range: -0.25...1.0,
+                step: 0.05,
+                valueText: String(
+                    format: "%.2f",
+                    activeLyricsStyle.springBounce
+                )
+            )
+
+            lyricsStyleSlider(
+                title: "模糊",
+                value: lyricsStyleBinding(\.blurRadius),
+                range: 0...3,
+                step: 0.1,
+                valueText: String(
+                    format: "%.1f",
+                    activeLyricsStyle.blurRadius
+                )
+            )
+
+            lyricsStyleSlider(
+                title: "缩放",
+                value: lyricsStyleBinding(\.scaleAmount),
+                range: 0.85...1.0,
+                step: 0.01,
+                valueText: String(
+                    format: "%.2f",
+                    activeLyricsStyle.scaleAmount
+                )
+            )
+        }
+    }
+
+    private var activeLyricsStyle: LyricsStyleSettingsStore {
+        lyricsStyleScope == .notch ? notchLyricsStyle : lockScreenLyricsStyle
+    }
+
+    private func lyricsStyleBinding<Value>(
+        _ keyPath: ReferenceWritableKeyPath<LyricsStyleSettingsStore, Value>
+    ) -> Binding<Value> {
+        Binding(
+            get: { activeLyricsStyle[keyPath: keyPath] },
+            set: { activeLyricsStyle[keyPath: keyPath] = $0 }
+        )
+    }
+
+    private func lyricsStyleSlider(
+        title: String,
+        value: Binding<Double>,
+        range: ClosedRange<Double>,
+        step: Double,
+        valueText: String
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(title)
+                    .font(.system(size: 11.5, weight: .medium))
+
+                Spacer()
+
+                Text(valueText)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+
+            Slider(value: value, in: range, step: step)
+                .tint(.accentColor)
+        }
+    }
+
     private var lockScreenPlaybackSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             sectionHeader(
@@ -1408,7 +1536,9 @@ struct SettingsView: View {
     private var lockScreenPlaybackPreview: some View {
         GeometryReader { proxy in
             let previewWidth = min(
-                lockScreenBackgroundStyle == .cinematic ? 402 : 386,
+                lockScreenBackgroundStyle == .cinematic
+                    ? 402
+                    : 386,
                 proxy.size.width
             )
 
@@ -1424,7 +1554,6 @@ struct SettingsView: View {
 
                 LockScreenPlaybackView(
                     musicMonitor: musicMonitor,
-                    appVolumeMixer: appVolumeMixer,
                     model: lockScreenPreviewModel,
                     snapshotOverride: lockScreenPreviewSnapshot,
                     allowsInteraction: false
@@ -1468,7 +1597,7 @@ struct SettingsView: View {
         case .tintedGlass:
             return "使用深色着色玻璃，文字对比度更稳定。"
         case .cinematic:
-            return "以放大模糊封面铺满背景，右侧叠放带圆角的内嵌封面；标题和播放控制集中在左栏。"
+            return "右侧封面与模糊背景会在有动态资源时自动播放，没有动态封面时回退为静态专辑封面。首次加载需要联网。"
         }
     }
 
@@ -2900,7 +3029,7 @@ struct SettingsView: View {
                 .font(.system(size: 56, weight: .medium))
                 .foregroundStyle(.secondary)
 
-            Text("Hill 通过 AppleScript 读取曲目并发送播放控制，不上传歌曲文件、封面或播放记录。歌词由 lrclib.net 提供：仅在需要时发送歌名、歌手、专辑与时长，不包含音频和个人信息。")
+            Text("Hill 通过 AppleScript 读取曲目并发送播放控制，不上传歌曲文件、封面或播放记录。歌词优先来自 AMLL TTML DB（GitHub），未命中时回退到 lrclib.net：仅在需要时发送歌名、歌手、专辑与时长，不包含音频和个人信息。")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -3183,5 +3312,132 @@ struct SettingsView: View {
             return "—"
         }
         return value.hasSuffix(".0") ? String(value.dropLast(2)) : value
+    }
+}
+
+private struct LyricsStylePreview: View {
+    let animation: HillLyricsAnimationConfiguration
+
+    @State private var anchor = Date()
+
+    var body: some View {
+        GeometryReader { proxy in
+            let width = max(proxy.size.width, 1)
+
+            ZStack {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                Color(red: 0.08, green: 0.07, blue: 0.12),
+                                Color(red: 0.03, green: 0.03, blue: 0.05)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+
+                TimelineView(
+                    .periodic(from: .now, by: 1.0 / 30.0)
+                ) { context in
+                    HillLyricsView(
+                        snapshot: LyricsStylePreviewSample.snapshot(
+                            at: LyricsStylePreviewSample.time(
+                                at: context.date,
+                                since: anchor
+                            )
+                        ),
+                        state: .synced(
+                            trackID: LyricsStylePreviewSample.trackID,
+                            lyrics: LyricsStylePreviewSample.lyrics
+                        ),
+                        width: width,
+                        height: 168,
+                        showsBackButton: false,
+                        animation: animation,
+                        onBack: {},
+                        onRetry: {}
+                    )
+                }
+            }
+            .clipShape(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.7)
+            }
+        }
+        .frame(height: 182)
+    }
+}
+
+private enum LyricsStylePreviewSample {
+    static let trackID = "lyrics-style-preview"
+    static let lyrics = SyncedLyrics(lines: makeLines())
+    static let duration: TimeInterval = (lyrics.lines.last?.end ?? 8) + 0.8
+
+    static func time(at date: Date, since anchor: Date) -> TimeInterval {
+        let elapsed = max(0, date.timeIntervalSince(anchor))
+        return elapsed.truncatingRemainder(dividingBy: duration)
+    }
+
+    static func snapshot(at time: TimeInterval) -> MusicSnapshot {
+        MusicSnapshot(
+            trackID: trackID,
+            title: "歌词样式预览",
+            artist: "Hill",
+            album: "",
+            duration: duration,
+            position: time,
+            isPlaying: true,
+            volume: 1,
+            isShuffleEnabled: false,
+            artwork: nil,
+            sampledAt: Date()
+        )
+    }
+
+    private static func makeLines() -> [LyricLine] {
+        let entries: [[String]] = [
+            ["夜色", "落在", "窗边"],
+            ["城市", "的灯", "一盏一盏"],
+            ["我们", "把时间", "放慢一点"],
+            ["让风", "从指缝里", "经过"],
+            ["所有", "没说完的话"]
+        ]
+
+        var lines: [LyricLine] = []
+        var cursor: TimeInterval = 0.25
+
+        for (index, entry) in entries.enumerated() {
+            var time = cursor
+            var words: [LyricWord] = []
+
+            for text in entry {
+                let duration = 0.4 + Double(text.count) * 0.06
+                words.append(
+                    LyricWord(
+                        text: text,
+                        start: time,
+                        end: time + duration
+                    )
+                )
+                time += duration
+            }
+
+            lines.append(
+                LyricLine(
+                    id: index,
+                    start: cursor,
+                    end: time,
+                    text: entry.joined(),
+                    words: words
+                )
+            )
+            cursor = time + 0.25
+        }
+
+        return lines
     }
 }

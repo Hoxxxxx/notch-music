@@ -42,6 +42,7 @@ enum LockScreenBackgroundStyle: String, CaseIterable, Identifiable {
 @MainActor
 final class LockScreenPlaybackModel: ObservableObject {
     @Published var showsLyrics: Bool
+    @Published var isPresented = false
 
     init() {
         showsLyrics = false
@@ -72,6 +73,7 @@ final class LockScreenPlaybackController {
     private let musicMonitor: MusicMonitor
     private let systemActivityMonitor: SystemActivityMonitor
     private let appVolumeMixer: AppVolumeMixer
+    private let audioSpectrumMonitor: AudioSpectrumMonitor
     private let model = LockScreenPlaybackModel()
     private let panel: LockScreenPlaybackPanel
     private let lockScreenIsland = LockScreenIslandController()
@@ -84,11 +86,13 @@ final class LockScreenPlaybackController {
     init(
         musicMonitor: MusicMonitor,
         systemActivityMonitor: SystemActivityMonitor,
-        appVolumeMixer: AppVolumeMixer
+        appVolumeMixer: AppVolumeMixer,
+        audioSpectrumMonitor: AudioSpectrumMonitor
     ) {
         self.musicMonitor = musicMonitor
         self.systemActivityMonitor = systemActivityMonitor
         self.appVolumeMixer = appVolumeMixer
+        self.audioSpectrumMonitor = audioSpectrumMonitor
 
         let panel = LockScreenPlaybackPanel(
             contentRect: .zero,
@@ -120,9 +124,9 @@ final class LockScreenPlaybackController {
         panel.contentView = LockScreenPlaybackHostingView(
             rootView: LockScreenPlaybackView(
                 musicMonitor: musicMonitor,
-                appVolumeMixer: appVolumeMixer,
                 model: model
             )
+            .environmentObject(audioSpectrumMonitor)
         )
         panel.contentView?.wantsLayer = true
         panel.contentView?.autoresizingMask = [.width, .height]
@@ -138,6 +142,7 @@ final class LockScreenPlaybackController {
             updateWindowFrame()
             panel.orderFrontRegardless()
             isPresented = true
+            model.isPresented = true
             return
         }
 #endif
@@ -180,6 +185,7 @@ final class LockScreenPlaybackController {
     func stop() {
         pendingPresentationTask?.cancel()
         pendingPresentationTask = nil
+        model.isPresented = false
         guard isPresented else { return }
         isPresented = false
         lockScreenIsland.leave(panel: panel, orderFront: false)
@@ -193,6 +199,7 @@ final class LockScreenPlaybackController {
         guard shouldShow else {
             pendingPresentationTask?.cancel()
             pendingPresentationTask = nil
+            model.isPresented = false
             guard isPresented else { return }
             isPresented = false
             model.showsLyrics = false
@@ -202,6 +209,7 @@ final class LockScreenPlaybackController {
         }
 
         if isPresented {
+            model.isPresented = true
             appVolumeMixer.start(refreshImmediately: true)
             updateWindowFrame()
             panel.orderFrontRegardless()
@@ -241,6 +249,7 @@ final class LockScreenPlaybackController {
             panel: panel,
             interactive: true
         )
+        model.isPresented = isPresented
         if !isPresented {
             panel.orderOut(nil)
         }
@@ -290,11 +299,15 @@ final class LockScreenPlaybackController {
 
 struct LockScreenPlaybackView: View {
     @ObservedObject var musicMonitor: MusicMonitor
-    @ObservedObject var appVolumeMixer: AppVolumeMixer
     @ObservedObject var model: LockScreenPlaybackModel
     var snapshotOverride: MusicSnapshot? = nil
     var allowsInteraction = true
     @StateObject private var lyricsController = LyricsController()
+    @ObservedObject private var lyricsStyle =
+        LyricsStyleSettingsStore.lockScreen
+    @StateObject private var motionPlayback = MotionArtworkPlaybackModel()
+    @EnvironmentObject private var audioSpectrumMonitor:
+        AudioSpectrumMonitor
     @AppStorage(LockScreenPlaybackSettings.backgroundStyleKey)
     private var backgroundStyleRaw =
         LockScreenBackgroundStyle.tintedGlass.rawValue
@@ -302,6 +315,38 @@ struct LockScreenPlaybackView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let shadowMargin: CGFloat = 18
+
+    private var currentSnapshot: MusicSnapshot? {
+        snapshotOverride ?? musicMonitor.snapshot
+    }
+
+    private var motionAlbumKey: String {
+        guard let snapshot = currentSnapshot else { return "" }
+        let album = snapshot.album.trimmingCharacters(
+            in: .whitespacesAndNewlines
+        )
+        if album.isEmpty {
+            return "\(snapshot.artist.lowercased())|"
+                + snapshot.title.lowercased()
+        }
+        return "\(snapshot.artist.lowercased())|\(album.lowercased())"
+    }
+
+    private var motionEnabled: Bool {
+        backgroundStyle == .cinematic
+            && allowsInteraction
+            && !reduceMotion
+            && model.isPresented
+    }
+
+    private var motionTaskKey: String {
+        "\(backgroundStyle.rawValue)|\(motionAlbumKey)|\(motionEnabled)"
+    }
+
+    private var motionShouldPlay: Bool {
+        motionEnabled && (currentSnapshot?.isPlaying ?? false)
+    }
+
     var body: some View {
         GeometryReader { proxy in
             let cardWidth = max(
@@ -379,6 +424,29 @@ struct LockScreenPlaybackView: View {
             }
             lyricsController.load(for: snapshot)
         }
+        .task(id: motionTaskKey) {
+            guard motionEnabled, let snapshot = currentSnapshot else {
+                motionPlayback.unload()
+                return
+            }
+            await motionPlayback.load(
+                query: MotionArtworkQuery(
+                    title: snapshot.title,
+                    artist: snapshot.artist,
+                    album: snapshot.album
+                ),
+                albumKey: motionAlbumKey,
+                enabled: motionEnabled
+            )
+            motionPlayback.setPlaying(motionShouldPlay)
+        }
+        .onChange(of: motionShouldPlay) { _, shouldPlay in
+            motionPlayback.setPlaying(shouldPlay)
+        }
+        .onChange(of: motionPlayback.isReady) { _, isReady in
+            guard isReady else { return }
+            motionPlayback.setPlaying(motionShouldPlay)
+        }
     }
 
     private func card(
@@ -407,26 +475,7 @@ struct LockScreenPlaybackView: View {
                     cornerRadius: 20 * scale
                 )
 
-                ZStack {
-                    if model.showsLyrics {
-                        lyricsLayout(snapshot: snapshot, scale: scale)
-                            .transition(
-                                .opacity.combined(
-                                    with: .scale(scale: 0.985)
-                                )
-                            )
-                    } else {
-                        playerLayout(snapshot: snapshot, scale: scale)
-                            .transition(
-                                .opacity.combined(
-                                    with: .scale(scale: 0.985)
-                                )
-                            )
-                    }
-                }
-                .padding(.horizontal, 16 * scale)
-                .padding(.top, 16 * scale)
-                .padding(.bottom, 8 * scale)
+                glassLayout(snapshot: snapshot, scale: scale)
             }
         }
         .animation(
@@ -468,22 +517,76 @@ struct LockScreenPlaybackView: View {
             ?? .tintedGlass
     }
 
-    private func playerLayout(
+    private func glassLayout(
         snapshot: MusicSnapshot,
         scale: CGFloat
     ) -> some View {
-        VStack(spacing: 0) {
-            nowPlayingHeader(snapshot: snapshot, scale: scale)
-                .frame(height: 50 * scale)
+        GeometryReader { proxy in
+            let contentWidth = max(0, proxy.size.width - 32 * scale)
+            let progressHeight = 18 * scale
+            let controlsHeight = 32 * scale
+            let bottomPadding = 8 * scale
+            let lyricsTopPadding = 3 * scale
+            let lyricsHeight = max(
+                0,
+                proxy.size.height
+                    - bottomPadding
+                    - controlsHeight
+                    - 3 * scale
+                    - progressHeight
+                    + 3.75 * scale
+                    - lyricsTopPadding
+            )
+            let progressGap = (model.showsLyrics ? 3 : 15) * scale
 
-            Spacer(minLength: 4 * scale)
+            ZStack(alignment: .topLeading) {
+                Group {
+                    if model.showsLyrics {
+                        HillLyricsView(
+                            snapshot: snapshot,
+                            state: lyricsController.state,
+                            width: contentWidth,
+                            height: lyricsHeight,
+                            showsBackButton: false,
+                            fillsHeight: true,
+                            animation: lyricsStyle.configuration(
+                                base: .compact
+                            ),
+                            onBack: {
+                                model.showsLyrics = false
+                            },
+                            onRetry: {
+                                lyricsController.retry(for: snapshot)
+                            }
+                        )
+                        .padding(.top, lyricsTopPadding)
+                    } else {
+                        nowPlayingHeader(
+                            snapshot: snapshot,
+                            scale: scale
+                        )
+                        .frame(height: 50 * scale)
+                        .padding(.top, 16 * scale)
+                    }
+                }
+                .padding(.horizontal, 16 * scale)
+                .transition(
+                    .opacity.combined(with: .scale(scale: 0.985))
+                )
 
-            progress(snapshot: snapshot, scale: scale)
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
 
-            Spacer(minLength: 4 * scale)
+                    progress(snapshot: snapshot, scale: scale)
 
-            controls(snapshot: snapshot, scale: scale)
+                    controls(snapshot: snapshot, scale: scale)
+                        .padding(.top, progressGap)
+                }
+                .padding(.horizontal, 16 * scale)
+                .padding(.bottom, bottomPadding)
+            }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func cinematicBackdrop(
@@ -491,19 +594,38 @@ struct LockScreenPlaybackView: View {
         scale: CGFloat
     ) -> some View {
         return ZStack {
-            cinematicBlurredArtwork(snapshot: snapshot, scale: scale)
-                .overlay {
-                    LinearGradient(
-                        stops: [
-                            .init(color: .black.opacity(0.20), location: 0),
-                            .init(color: .black.opacity(0.16), location: 0.62),
-                            .init(color: .black.opacity(0.08), location: 0.88),
-                            .init(color: .clear, location: 1)
-                        ],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    )
+            ZStack {
+                cinematicBlurredArtwork(snapshot: snapshot, scale: scale)
+
+                if motionPlayback.hasArtwork {
+                    MotionArtworkVideoLayer(player: motionPlayback.player)
+                        .frame(
+                            maxWidth: .infinity,
+                            maxHeight: .infinity
+                        )
+                        .scaleEffect(1.12)
+                        .blur(radius: 6 * scale)
+                        .saturation(1.22)
+                        .opacity(motionPlayback.isReady ? 1 : 0)
+                        .animation(
+                            .easeOut(duration: 0.4),
+                            value: motionPlayback.isReady
+                        )
                 }
+            }
+            .clipped()
+            .overlay {
+                LinearGradient(
+                    stops: [
+                        .init(color: .black.opacity(0.20), location: 0),
+                        .init(color: .black.opacity(0.16), location: 0.62),
+                        .init(color: .black.opacity(0.08), location: 0.88),
+                        .init(color: .clear, location: 1)
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+            }
 
             cinematicFullArtwork(snapshot: snapshot, scale: scale)
         }
@@ -526,11 +648,7 @@ struct LockScreenPlaybackView: View {
                     .saturation(1.22)
             } else {
                 LinearGradient(
-                    colors: [
-                        Color(nsColor: snapshot.bottomBackgroundColor),
-                        Color(nsColor: snapshot.accentColor).opacity(0.72),
-                        Color.black
-                    ],
+                    colors: [Color(white: 0.30), Color(white: 0.12)],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
@@ -550,32 +668,25 @@ struct LockScreenPlaybackView: View {
             style: .continuous
         )
 
-        return Group {
-            if let artwork = snapshot.artwork {
-                Image(nsImage: artwork)
-                    .resizable()
-                    .interpolation(.high)
-                    .scaledToFit()
-            } else {
-                ZStack {
-                    LinearGradient(
-                        colors: [
-                            Color(nsColor: snapshot.accentColor),
-                            Color.black.opacity(0.78)
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-
-                    Image(systemName: "music.note")
-                        .font(
-                            .system(
-                                size: 28 * scale,
-                                weight: .semibold
-                            )
-                        )
-                        .foregroundStyle(.white.opacity(0.64))
+        return ZStack {
+            Group {
+                if let artwork = snapshot.artwork {
+                    Image(nsImage: artwork)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFit()
+                } else {
+                    ArtworkPlaceholderNote(size: side)
                 }
+            }
+
+            if motionPlayback.hasArtwork {
+                MotionArtworkVideoLayer(player: motionPlayback.player)
+                    .opacity(motionPlayback.isReady ? 1 : 0)
+                    .animation(
+                        .easeOut(duration: 0.4),
+                        value: motionPlayback.isReady
+                    )
             }
         }
         .frame(width: side, height: side)
@@ -597,133 +708,120 @@ struct LockScreenPlaybackView: View {
         snapshot: MusicSnapshot,
         scale: CGFloat
     ) -> some View {
-        VStack(alignment: .center, spacing: 0) {
-            cinematicBrand(scale)
-                .frame(width: 192 * scale, alignment: .leading)
-                .frame(height: 24 * scale, alignment: .top)
+        Group {
+            if model.showsLyrics {
+                cinematicLyricsArea(snapshot: snapshot, scale: scale)
+                    .frame(
+                        width: 208 * scale,
+                        height: 130 * scale,
+                        alignment: .topLeading
+                    )
+                    .padding(.top, 2 * scale)
+            } else {
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
 
-            VStack(spacing: 0) {
-                Spacer(minLength: 0)
+                    cinematicInfoSlot(snapshot: snapshot, scale: scale)
+                        .frame(width: 192 * scale, height: 46 * scale)
 
-                cinematicInfoSlot(snapshot: snapshot, scale: scale)
-                    .frame(width: 192 * scale, height: 46 * scale)
+                    Spacer(minLength: 0)
 
-                Spacer(minLength: 0)
+                    progress(
+                        snapshot: snapshot,
+                        scale: scale,
+                        showsTimeLabels: false
+                    )
+                    .frame(width: 192 * scale)
 
-                progress(
-                    snapshot: snapshot,
-                    scale: scale,
-                    showsTimeLabels: false
-                )
-                .frame(width: 192 * scale)
+                    Spacer(minLength: 0)
 
-                Spacer(minLength: 0)
+                    cinematicControls(snapshot: snapshot, scale: scale)
 
-                cinematicControls(snapshot: snapshot, scale: scale)
-
-                Spacer(minLength: 0)
+                    Spacer(minLength: 0)
+                }
+                .frame(width: 192 * scale, height: 136 * scale)
             }
-            .frame(maxHeight: .infinity)
         }
-        .frame(
-            width: 192 * scale,
-            height: 136 * scale,
-            alignment: .top
-        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    @ViewBuilder
-    private func cinematicInfoSlot(
+    private func cinematicLyricsArea(
         snapshot: MusicSnapshot,
         scale: CGFloat
     ) -> some View {
-        if model.showsLyrics {
-            GeometryReader { proxy in
-                MusicLyricsView(
-                    snapshot: snapshot,
-                    state: lyricsController.state,
-                    width: proxy.size.width,
-                    height: proxy.size.height,
-                    showsBackButton: false,
-                    compact: true,
-                    activeLineOnly: true,
-                    maxCharacterCount: 22,
-                    onBack: {
-                        model.showsLyrics = false
-                    },
-                    onRetry: {
-                        lyricsController.retry(for: snapshot)
-                    }
-                )
-            }
-        } else {
-            VStack(alignment: .center, spacing: 1 * scale) {
-                Text(snapshot.title)
-                    .font(
-                        .system(
-                            size: 25.5 * scale,
-                            weight: .regular,
-                            design: .serif
-                        )
-                    )
-                    .tracking(-0.2 * scale)
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.54)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity)
+        let width = 208 * scale
+        let height = 130 * scale
+        var animation = lyricsStyle.configuration(base: .compact)
+        animation.balancedWrapping = false
 
-                Text(snapshot.artist)
-                    .font(
-                        .system(
-                            size: 11.5 * scale,
-                            weight: .regular,
-                            design: .serif
-                        )
-                    )
-                    .foregroundStyle(.white.opacity(0.72))
-                    .lineLimit(1)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity)
+        return HillLyricsView(
+            snapshot: snapshot,
+            state: lyricsController.state,
+            width: width,
+            height: height,
+            showsBackButton: true,
+            usesGlassBackButton: true,
+            fillsHeight: true,
+            animation: animation,
+            onBack: {
+                model.showsLyrics = false
+            },
+            onRetry: {
+                lyricsController.retry(for: snapshot)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .shadow(
-                color: .black.opacity(0.48),
-                radius: 6 * scale,
-                y: 2 * scale
+        )
+        .mask {
+            LinearGradient(
+                stops: [
+                    .init(color: .clear, location: 0),
+                    .init(color: .black, location: 0.14),
+                    .init(color: .black, location: 0.86),
+                    .init(color: .clear, location: 1)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
             )
         }
     }
 
-    private func cinematicBrand(_ scale: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text("HILL")
+    private func cinematicInfoSlot(
+        snapshot: MusicSnapshot,
+        scale: CGFloat
+    ) -> some View {
+        VStack(alignment: .center, spacing: 1 * scale) {
+            Text(snapshot.title)
                 .font(
                     .system(
-                        size: 10 * scale,
-                        weight: .black,
-                        design: .rounded
+                        size: 25.5 * scale,
+                        weight: .regular,
+                        design: .serif
                     )
                 )
-                .tracking(1.4 * scale)
+                .tracking(-0.2 * scale)
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.54)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
 
-            Text("NOW PLAYING")
+            Text(snapshot.artist)
                 .font(
                     .system(
-                        size: 5.5 * scale,
-                        weight: .bold,
-                        design: .rounded
+                        size: 11.5 * scale,
+                        weight: .regular,
+                        design: .serif
                     )
                 )
-                .tracking(0.9 * scale)
-                .foregroundStyle(.white.opacity(0.52))
+                .foregroundStyle(.white.opacity(0.72))
+                .lineLimit(1)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
         }
-        .foregroundStyle(.white)
-        .fixedSize()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .shadow(
-            color: .black.opacity(0.50),
-            radius: 4 * scale,
-            y: 1 * scale
+            color: .black.opacity(0.48),
+            radius: 6 * scale,
+            y: 2 * scale
         )
     }
 
@@ -749,6 +847,7 @@ struct LockScreenPlaybackView: View {
                 label: "上一首",
                 size: 11 * scale,
                 frameSize: 24 * scale,
+                direction: -1,
                 action: musicMonitor.previousTrack
             )
 
@@ -765,10 +864,21 @@ struct LockScreenPlaybackView: View {
                 label: "下一首",
                 size: 11 * scale,
                 frameSize: 24 * scale,
+                direction: 1,
                 action: musicMonitor.nextTrack
             )
 
-            outputDeviceMenu(scale: scale, compact: true)
+            LockScreenControlButton(
+                systemName: "shuffle",
+                label: snapshot.isShuffleEnabled
+                    ? "关闭随机播放"
+                    : "开启随机播放",
+                size: 10.5 * scale,
+                frameSize: 24 * scale,
+                isActive: snapshot.isShuffleEnabled,
+                activeColor: .red,
+                action: musicMonitor.toggleShuffle
+            )
         }
         .frame(width: 192 * scale, height: 30 * scale)
     }
@@ -805,6 +915,11 @@ struct LockScreenPlaybackView: View {
                     .truncationMode(.tail)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+
+            LockScreenSpectrumBars(
+                spectrumMonitor: audioSpectrumMonitor,
+                isPlaying: snapshot.isPlaying
+            )
         }
     }
 
@@ -826,64 +941,12 @@ struct LockScreenPlaybackView: View {
                     .interpolation(.high)
                     .aspectRatio(contentMode: .fill)
             } else {
-                ZStack {
-                    LinearGradient(
-                        colors: [
-                            Color(nsColor: snapshot.accentColor),
-                            Color.black.opacity(0.72)
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-
-                    Image(systemName: "music.note")
-                        .font(
-                            .system(
-                                size: 14 * scale,
-                                weight: .semibold
-                            )
-                        )
-                        .foregroundStyle(Color.white.opacity(0.74))
-                }
+                ArtworkPlaceholderNote(size: size)
             }
         }
         .frame(width: size, height: size)
         .clipShape(shape)
-        .overlay {
-            shape.strokeBorder(Color.white.opacity(0.16), lineWidth: 0.7)
-        }
         .shadow(color: .black.opacity(0.28), radius: 3 * scale, y: 1.5 * scale)
-    }
-
-    private func lyricsLayout(
-        snapshot: MusicSnapshot,
-        scale: CGFloat
-    ) -> some View {
-        VStack(spacing: 0) {
-            GeometryReader { proxy in
-                MusicLyricsView(
-                    snapshot: snapshot,
-                    state: lyricsController.state,
-                    width: proxy.size.width,
-                    height: proxy.size.height,
-                    showsBackButton: false,
-                    compact: true,
-                    onBack: {
-                        model.showsLyrics = false
-                    },
-                    onRetry: {
-                        lyricsController.retry(for: snapshot)
-                    }
-                )
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            progress(snapshot: snapshot, scale: scale)
-                .padding(.top, 3 * scale)
-
-            controls(snapshot: snapshot, scale: scale)
-                .padding(.top, 3 * scale)
-        }
     }
 
     private func progress(
@@ -910,6 +973,7 @@ struct LockScreenPlaybackView: View {
                     label: "上一首",
                     size: 13 * scale,
                     frameSize: 26 * scale,
+                    direction: -1,
                     action: musicMonitor.previousTrack
                 )
 
@@ -926,6 +990,7 @@ struct LockScreenPlaybackView: View {
                     label: "下一首",
                     size: 13 * scale,
                     frameSize: 26 * scale,
+                    direction: 1,
                     action: musicMonitor.nextTrack
                 )
             }
@@ -945,92 +1010,139 @@ struct LockScreenPlaybackView: View {
 
                 Spacer(minLength: 0)
 
-                outputDeviceMenu(scale: scale)
+                LockScreenControlButton(
+                    systemName: "shuffle",
+                    label: snapshot.isShuffleEnabled
+                        ? "关闭随机播放"
+                        : "开启随机播放",
+                    size: 14 * scale,
+                    frameSize: 30 * scale,
+                    isActive: snapshot.isShuffleEnabled,
+                    activeColor: .red,
+                    action: musicMonitor.toggleShuffle
+                )
             }
         }
         .frame(height: 32 * scale)
     }
+}
 
-    private func outputDeviceMenu(
-        scale: CGFloat,
-        compact: Bool = false
-    ) -> some View {
-        let iconSize = (compact ? 10.5 : 14) * scale
-        let frameSize = (compact ? 24 : 30) * scale
+private struct LockScreenSpectrumBars: View {
+    let spectrumMonitor: AudioSpectrumMonitor
+    let isPlaying: Bool
 
-        return Menu {
-            ForEach(
-                appVolumeMixer.outputDevices.filter(\.canBeDefaultOutput)
-            ) { device in
-                Button {
-                    appVolumeMixer.setSystemOutputDevice(device.uid)
-                } label: {
-                    if device.isDefault {
-                        Label(device.name, systemImage: "checkmark")
-                    } else {
-                        Text(device.name)
-                    }
+    private let barCount = 6
+    private let profile: [CGFloat] = [0.56, 0.86, 0.68, 1.0, 0.78, 0.58]
+
+    var body: some View {
+        TimelineView(
+            .animation(
+                minimumInterval: NotchTiming.thirtyFPS,
+                paused: !isPlaying
+            )
+        ) { context in
+            let time = isPlaying
+                ? context.date.timeIntervalSinceReferenceDate
+                : 0
+            let levels = spectrumMonitor.levels
+
+            HStack(alignment: .center, spacing: 1.5) {
+                ForEach(0..<barCount, id: \.self) { index in
+                    Capsule()
+                        .fill(
+                            LinearGradient(
+                                colors: [
+                                    Color.white.opacity(0.58),
+                                    Color.white
+                                ],
+                                startPoint: .bottom,
+                                endPoint: .top
+                            )
+                        )
+                        .frame(
+                            width: 1.7,
+                            height: barHeight(
+                                at: time,
+                                index: index,
+                                levels: levels
+                            )
+                        )
                 }
             }
-        } label: {
-            Image(systemName: outputDeviceSymbol)
-                .font(.system(size: iconSize, weight: .medium))
-                .foregroundStyle(Color.white.opacity(0.68))
-                .frame(width: frameSize, height: frameSize)
-                .contentShape(Rectangle())
+            .frame(width: 17.7, height: 16)
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .disabled(appVolumeMixer.outputDevices.isEmpty)
-        .help("输出设备：\(currentOutputName)")
-        .accessibilityLabel("输出设备")
+        .accessibilityHidden(true)
     }
 
-    private var outputDeviceSymbol: String {
-        let name = currentOutputName.lowercased()
-        if name.contains("airpods") {
-            return "airpodspro"
-        }
-        if name.contains("headphone")
-            || name.contains("耳机")
-            || name.contains("headset") {
-            return "headphones"
-        }
-        if name.contains("display")
-            || name.contains("显示器")
-            || name.contains("studio display") {
-            return "display"
-        }
-        return "airplayaudio"
-    }
+    private func barHeight(
+        at time: TimeInterval,
+        index: Int,
+        levels: [CGFloat]
+    ) -> CGFloat {
+        let minimum: CGFloat = 4
+        let weight = profile[index]
 
-    private var currentOutputName: String {
-        appVolumeMixer.outputDevices.first(where: \.isDefault)?.name
-            ?? "系统输出"
+        if levels.contains(where: { $0 > 0.015 }) {
+            let sourceIndex = min(
+                levels.count - 1,
+                Int(
+                    Double(index) / Double(barCount)
+                        * Double(levels.count)
+                )
+            )
+            let level = min(max(levels[sourceIndex], 0), 1)
+            let wobble = 0.88
+                + 0.12 * sin(time * 4.7 + Double(index) * 1.63)
+            return max(
+                minimum,
+                16 * level * weight * wobble
+            )
+        }
+
+        let speed = 2.5 + Double(index % 3) * 0.55
+        let phase = time * speed + Double(index) * 1.37
+        let drift = sin(time * 0.83 + Double(index) * 2.1) * 0.55
+        let jitter = sin(time * 5.1 + Double(index) * 0.73) * 0.16
+        let wave = (sin(phase + drift + jitter) + 1) / 2
+        let secondary = (sin(time * 1.7 + Double(index) * 0.41) + 1) / 2
+        let mixed = wave * 0.72 + secondary * 0.28
+        return max(
+            minimum,
+            (3.2 + 12.4 * mixed) * weight
+        )
     }
 }
 
-private struct LockScreenControlButton: View {
+struct LockScreenControlButton: View {
     let systemName: String
     let label: String
     let size: CGFloat
     let frameSize: CGFloat
     var isActive = false
+    var activeColor = Color.white
+    var direction: CGFloat? = nil
     let action: () -> Void
 
     @State private var isHovering = false
+    @State private var rollTrigger = 0
 
     var body: some View {
-        Button(action: action) {
+        Button {
+            if direction != nil { rollTrigger += 1 }
+            action()
+        } label: {
             Image(systemName: systemName)
                 .font(.system(size: size, weight: .semibold))
                 .foregroundStyle(iconColor)
-                .frame(width: frameSize, height: frameSize)
+                .playbackRoll(
+                    direction: direction,
+                    frameSize: frameSize,
+                    trigger: rollTrigger
+                )
                 .contentShape(Rectangle())
-                .scaleEffect(isHovering ? 1.04 : 1)
+                .scaleEffect(isHovering ? 1.12 : 1)
                 .animation(
-                    .easeOut(duration: 0.14),
+                    .spring(response: 0.28, dampingFraction: 0.5),
                     value: isHovering
                 )
         }
@@ -1044,12 +1156,12 @@ private struct LockScreenControlButton: View {
 
     private var iconColor: Color {
         return isActive
-            ? Color.white
+            ? activeColor
             : Color.white.opacity(isHovering ? 0.94 : 0.76)
     }
 }
 
-private struct LockScreenProgressBar: View {
+struct LockScreenProgressBar: View {
     @ObservedObject var musicMonitor: MusicMonitor
     let snapshot: MusicSnapshot
     let scale: CGFloat

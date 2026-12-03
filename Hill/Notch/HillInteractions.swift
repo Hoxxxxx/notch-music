@@ -9,43 +9,143 @@ struct PlaybackButton: View {
     var emphasized = false
     var isActive = false
     var fontSize: CGFloat?
+    var slideDirection: CGFloat? = nil
     let action: () -> Void
 
+    @State private var rollTrigger = 0
     @State private var isHovering = false
 
     var body: some View {
-        Button(action: action) {
-            Image(systemName: systemName)
-                .font(
-                    .system(
-                        size: fontSize ?? (emphasized ? 12 : 11),
-                        weight: .bold
-                    )
+        Button {
+            if slideDirection != nil { rollTrigger += 1 }
+            action()
+        } label: {
+            icon
+                .playbackRoll(
+                    direction: slideDirection,
+                    frameSize: 28,
+                    trigger: rollTrigger
                 )
-                .foregroundStyle(
-                    isActive
-                        ? activeTint ?? tint
-                        : isHovering
-                            ? tint
-                        : Color.white.opacity(emphasized ? 1 : 0.76)
-                )
-                .frame(width: 28, height: 28)
-                .contentShape(Circle())
-                .animation(
-                    .easeOut(duration: 0.14),
-                    value: isHovering
-                )
-                .animation(
-                    .easeOut(duration: 0.16),
-                    value: isActive
-                )
-                .onHover { hovering in
-                    isHovering = hovering
-                }
+            .contentShape(Circle())
+            .scaleEffect(isHovering ? 1.12 : 1)
+            .animation(
+                .spring(response: 0.28, dampingFraction: 0.5),
+                value: isHovering
+            )
+            .animation(
+                .easeOut(duration: 0.16),
+                value: isActive
+            )
         }
         .buttonStyle(PlaybackPressStyle())
+        .onHover { hovering in
+            isHovering = hovering
+        }
         .help(label)
         .accessibilityLabel(label)
+    }
+
+    private var icon: some View {
+        Image(systemName: systemName)
+            .font(
+                .system(
+                    size: fontSize ?? (emphasized ? 12 : 11),
+                    weight: .bold
+                )
+            )
+            .foregroundStyle(
+                isActive
+                    ? activeTint ?? tint
+                    : Color.white.opacity(emphasized ? 1 : 0.76)
+            )
+    }
+}
+
+enum PlaybackRoll {
+    static let duration: TimeInterval = 0.5
+    static let travelRatio: CGFloat = 20 / 28
+    static let animation = Animation.easeOut(duration: duration)
+}
+
+private struct PlaybackRollModifier: ViewModifier {
+    let direction: CGFloat?
+    let frameSize: CGFloat
+    let trigger: Int
+
+    @State private var offset: CGFloat = 0
+    @State private var task: Task<Void, Never>?
+
+    private var cellSize: CGFloat {
+        direction == nil
+            ? frameSize
+            : frameSize * PlaybackRoll.travelRatio
+    }
+
+    func body(content: Content) -> some View {
+        ZStack {
+            content
+                .frame(width: cellSize, height: frameSize)
+                .offset(x: offset)
+
+            if let direction {
+                content
+                    .frame(width: cellSize, height: frameSize)
+                    .offset(x: offset - direction * cellSize)
+            }
+        }
+        .frame(width: frameSize, height: frameSize)
+        .mask {
+            if direction == nil {
+                Rectangle()
+            } else {
+                Rectangle().frame(width: cellSize, height: frameSize)
+            }
+        }
+        .onChange(of: trigger) { _, _ in
+            guard let direction else { return }
+            task?.cancel()
+
+            var reset = Transaction()
+            reset.disablesAnimations = true
+            withTransaction(reset) {
+                offset = 0
+            }
+
+            withAnimation(PlaybackRoll.animation) {
+                offset = direction * cellSize
+            }
+
+            task = Task { @MainActor in
+                try? await Task.sleep(
+                    nanoseconds: UInt64(
+                        PlaybackRoll.duration * 1_000_000_000
+                    )
+                )
+                guard !Task.isCancelled else { return }
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    offset = 0
+                }
+            }
+        }
+        .onDisappear { task?.cancel() }
+    }
+}
+
+extension View {
+    func playbackRoll(
+        direction: CGFloat?,
+        frameSize: CGFloat,
+        trigger: Int
+    ) -> some View {
+        modifier(
+            PlaybackRollModifier(
+                direction: direction,
+                frameSize: frameSize,
+                trigger: trigger
+            )
+        )
     }
 }
 
