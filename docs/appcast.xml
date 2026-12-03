@@ -6,6 +6,26 @@
         <description>Hill 更新日志</description>
         <language>zh-cn</language>
         <item>
+            <title>Version 0.8.0</title>
+            <description><![CDATA[## Hill 0.8.0
+
+- 歌词接入 AMLL TTML DB，lrclib.net 兜底，优化匹配规则
+- 新增歌词样式设置：字号、弹簧、回弹、模糊、缩放
+- 锁屏组件新增实时频谱、动态封面与随机播放按钮
+- 优化刘海与锁屏歌词排版，修复裁切与切歌残留
+- 播放按钮新增滚动与悬停弹簧动画]]></description>
+            <pubDate>Thu, 03 Dec 2026 07:41:57 +0000</pubDate>
+            <enclosure
+                url="https://github.com/Hoxxxxx/notch-music/releases/download/v0.8.0/Hill-0.8.0.dmg"
+                sparkle:version="11"
+                sparkle:shortVersionString="0.8.0"
+                sparkle:edSignature="+pTN3Bd3ZOg44M65e8vgjE4w9Okmmlv+7eu3W1NfAMlhnM3EmI1MpugBaJ66I6/XtY9ggzUiWIyZn3mXnGmlBw=="
+                length="16747977"
+                type="application/octet-stream"
+            />
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+        </item>
+        <item>
             <title>Version 0.7.0</title>
             <description><![CDATA[Hill 0.7.0
 
