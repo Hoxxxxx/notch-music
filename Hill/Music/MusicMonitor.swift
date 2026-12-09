@@ -19,9 +19,13 @@ final class MusicMonitor: ObservableObject {
     @Published private(set) var isSendingCommand = false
 
     private let client = AppleMusicClient()
+    private let catalogArtwork = AppleMusicCatalogArtworkProvider()
     private let artworkImages = NSCache<NSString, NSImage>()
     private let connectionKey = "NotchMusic.didConnectAppleMusic"
     private var pollTask: Task<Void, Never>?
+    private var musicNotificationTask: Task<Void, Never>?
+    private var followUpRefreshTask: Task<Void, Never>?
+    private var artworkTask: Task<Void, Never>?
     private var volumeTask: Task<Void, Never>?
     private var pendingVolume: Double?
     private var stateRevision = 0
@@ -31,6 +35,11 @@ final class MusicMonitor: ObservableObject {
     private var pendingShuffleStateDeadline: Date?
     private var pendingTrackTransitionDirection: TrackTransitionDirection?
     private var pendingTrackTransitionDeadline: Date?
+    private var trackChangedAt: Date?
+    private var artworkRequestID = UUID()
+    private var artworkRequestTrackID: String?
+
+    private static let artworkHandoffDelay: TimeInterval = 0.16
 
     init() {
         artworkImages.countLimit = 12
@@ -54,6 +63,12 @@ final class MusicMonitor: ObservableObject {
     func disconnect() {
         pollTask?.cancel()
         pollTask = nil
+        musicNotificationTask?.cancel()
+        musicNotificationTask = nil
+        followUpRefreshTask?.cancel()
+        followUpRefreshTask = nil
+        artworkTask?.cancel()
+        artworkTask = nil
         volumeTask?.cancel()
         volumeTask = nil
         pendingVolume = nil
@@ -63,6 +78,9 @@ final class MusicMonitor: ObservableObject {
         pendingShuffleStateDeadline = nil
         pendingTrackTransitionDirection = nil
         pendingTrackTransitionDeadline = nil
+        trackChangedAt = nil
+        artworkRequestID = UUID()
+        artworkRequestTrackID = nil
         isConnected = false
         UserDefaults.standard.set(false, forKey: connectionKey)
         snapshot = nil
@@ -79,9 +97,17 @@ final class MusicMonitor: ObservableObject {
     func stop() {
         pollTask?.cancel()
         pollTask = nil
+        musicNotificationTask?.cancel()
+        musicNotificationTask = nil
+        followUpRefreshTask?.cancel()
+        followUpRefreshTask = nil
+        artworkTask?.cancel()
+        artworkTask = nil
         volumeTask?.cancel()
         volumeTask = nil
         pendingVolume = nil
+        trackChangedAt = nil
+        artworkRequestTrackID = nil
     }
 
     func openAppleMusic() {
@@ -182,6 +208,36 @@ final class MusicMonitor: ObservableObject {
                 try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
             }
         }
+        startMusicNotifications()
+    }
+
+    private func startMusicNotifications() {
+        musicNotificationTask?.cancel()
+        musicNotificationTask = Task { [weak self] in
+            let notifications =
+                DistributedNotificationCenter.default().notifications(
+                    named: NSNotification.Name("com.apple.Music.playerInfo")
+                )
+            for await _ in notifications {
+                guard !Task.isCancelled, let self else { return }
+                await self.refresh()
+                self.scheduleFollowUpRefresh()
+            }
+        }
+    }
+
+    private func scheduleFollowUpRefresh() {
+        followUpRefreshTask?.cancel()
+        followUpRefreshTask = Task { [weak self] in
+            guard let self else { return }
+            for delay in [250, 800] {
+                try? await Task.sleep(
+                    nanoseconds: UInt64(delay) * 1_000_000
+                )
+                guard !Task.isCancelled else { return }
+                await self.refresh()
+            }
+        }
     }
 
     private func refresh(afterTrackChange: Bool = false) async {
@@ -194,6 +250,8 @@ final class MusicMonitor: ObservableObject {
             snapshot = nil
             needsPermission = false
             errorMessage = nil
+            cancelArtworkRequest()
+            trackChangedAt = nil
             return
         }
 
@@ -209,6 +267,7 @@ final class MusicMonitor: ObservableObject {
             needsPermission = false
             errorMessage = nil
             if let value {
+                let isSameTrack = snapshot?.trackID == value.trackID
                 let resolvedPlaybackState = resolvedPlaybackState(
                     actual: value.isPlaying
                 )
@@ -225,7 +284,11 @@ final class MusicMonitor: ObservableObject {
                         : .forward
                     pendingTrackTransitionDirection = nil
                     pendingTrackTransitionDeadline = nil
+                    trackChangedAt = Date()
+                    cancelArtworkRequest()
                 }
+                let artwork = artworkImage(for: value)
+                    ?? (isSameTrack ? snapshot?.artwork : nil)
                 let nextSnapshot = MusicSnapshot(
                     trackID: value.trackID,
                     title: value.title,
@@ -236,17 +299,27 @@ final class MusicMonitor: ObservableObject {
                     isPlaying: resolvedPlaybackState,
                     volume: value.volume,
                     isShuffleEnabled: resolvedShuffleState,
-                    artwork: artworkImage(for: value),
+                    artwork: artwork,
                     sampledAt: Date()
                 )
                 if !isSameSnapshot(nextSnapshot) {
                     snapshot = nextSnapshot
                 }
+                if artwork == nil {
+                    requestCatalogArtwork(for: nextSnapshot)
+                } else if isSameTrack,
+                          artworkRequestTrackID == value.trackID {
+                    cancelArtworkRequest()
+                }
             } else {
                 snapshot = nil
+                cancelArtworkRequest()
+                trackChangedAt = nil
             }
         case .failure(let error):
             snapshot = nil
+            cancelArtworkRequest()
+            trackChangedAt = nil
             switch error {
             case .permissionDenied:
                 needsPermission = true
@@ -276,6 +349,7 @@ final class MusicMonitor: ObservableObject {
                 switch command {
                 case .previousTrack, .nextTrack:
                     await refresh(afterTrackChange: true)
+                    scheduleFollowUpRefresh()
                 default:
                     await refresh()
                 }
@@ -328,6 +402,90 @@ final class MusicMonitor: ObservableObject {
         guard let image = NSImage(data: data) else { return nil }
         artworkImages.setObject(image, forKey: key)
         return image
+    }
+
+    private func cancelArtworkRequest() {
+        artworkTask?.cancel()
+        artworkTask = nil
+        artworkRequestID = UUID()
+        artworkRequestTrackID = nil
+    }
+
+    private func requestCatalogArtwork(for snapshot: MusicSnapshot) {
+        guard snapshot.artwork == nil else { return }
+        let trackID = snapshot.trackID
+        guard artworkRequestTrackID != trackID else { return }
+        artworkRequestTrackID = trackID
+
+        let requestID = UUID()
+        artworkRequestID = requestID
+        let title = snapshot.title
+        let artist = snapshot.artist
+        let album = snapshot.album
+        let duration = snapshot.duration
+        let trackChangedAt = trackChangedAt
+
+        artworkTask = Task { [weak self] in
+            guard let self else { return }
+            guard let data = await self.catalogArtwork.artwork(
+                title: title,
+                artist: artist,
+                album: album,
+                duration: duration
+            ) else {
+                if self.artworkRequestID == requestID {
+                    self.artworkRequestTrackID = nil
+                    self.artworkTask = nil
+                }
+                return
+            }
+
+            if let trackChangedAt {
+                let elapsed = Date().timeIntervalSince(trackChangedAt)
+                let remaining = Self.artworkHandoffDelay - elapsed
+                if remaining > 0 {
+                    try? await Task.sleep(
+                        nanoseconds: UInt64(
+                            remaining * 1_000_000_000
+                        )
+                    )
+                }
+            }
+
+            guard !Task.isCancelled,
+                  self.artworkRequestID == requestID,
+                  let current = self.snapshot,
+                  current.trackID == trackID,
+                  current.artwork == nil,
+                  let image = NSImage(data: data) else {
+                if self.artworkRequestID == requestID {
+                    self.artworkRequestTrackID = nil
+                    self.artworkTask = nil
+                }
+                return
+            }
+
+            ArtworkPalette.invalidate(trackID: trackID)
+            self.artworkImages.setObject(
+                image,
+                forKey: trackID as NSString
+            )
+            self.artworkRequestTrackID = nil
+            self.artworkTask = nil
+            self.snapshot = MusicSnapshot(
+                trackID: current.trackID,
+                title: current.title,
+                artist: current.artist,
+                album: current.album,
+                duration: current.duration,
+                position: current.elapsed(at: Date()),
+                isPlaying: current.isPlaying,
+                volume: current.volume,
+                isShuffleEnabled: current.isShuffleEnabled,
+                artwork: image,
+                sampledAt: Date()
+            )
+        }
     }
 
     private func isSameSnapshot(_ next: MusicSnapshot) -> Bool {

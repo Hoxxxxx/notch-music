@@ -101,10 +101,6 @@ private struct SettingsWindowGlassBackground: View {
         if reduceTransparency {
             Rectangle()
                 .fill(.background)
-        } else if #available(macOS 26.0, *) {
-            Rectangle()
-                .fill(.clear)
-                .glassEffect(.regular, in: Rectangle())
         } else {
             Rectangle()
                 .fill(.ultraThinMaterial)

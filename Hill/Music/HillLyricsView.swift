@@ -50,6 +50,7 @@ struct HillLyricsView: View {
     var bottomFadeHeight: CGFloat = 0
     var animation = HillLyricsAnimationConfiguration.notch
     var surface: HillLyricsSurface? = nil
+    var animates = true
     let onBack: () -> Void
     let onRetry: () -> Void
 
@@ -139,8 +140,11 @@ struct HillLyricsView: View {
             }
         }
         .environment(\.colorScheme, .dark)
-        .onAppear { activeSurface.setVisible(true) }
+        .onAppear { activeSurface.setVisible(animates) }
         .onDisappear { activeSurface.setVisible(false) }
+        .onChange(of: animates) { _, isAnimating in
+            activeSurface.setVisible(isAnimating)
+        }
     }
 
     private var backButtonIcon: some View {
@@ -152,6 +156,7 @@ struct HillLyricsView: View {
             .frame(width: 23, height: 23)
     }
 
+    @ViewBuilder
     private func syncedView(
         _ lyrics: SyncedLyrics,
         trackID: String
@@ -164,23 +169,46 @@ struct HillLyricsView: View {
                 : min(height, animation.rowHeight * CGFloat(lineCount))
         )
 
-        return TimelineView(
-            .periodic(from: .now, by: 1.0 / 30.0)
-        ) { context in
-            let _ = activeSurface.synchronize(
-                snapshot: snapshot,
-                trackID: trackID,
-                lyrics: lyrics,
-                animation: animation,
-                date: context.date
-            )
-
-            VStack(spacing: 0) {
-                Spacer(minLength: 0)
-                HillLyricsSurfaceView(lyrics: activeSurface.lyrics)
-                    .frame(width: width, height: viewportHeight)
-                Spacer(minLength: 0)
+        if animates {
+            TimelineView(
+                .periodic(from: .now, by: 1.0 / 30.0)
+            ) { context in
+                syncedContent(
+                    lyrics,
+                    trackID: trackID,
+                    viewportHeight: viewportHeight,
+                    date: context.date
+                )
             }
+        } else {
+            syncedContent(
+                lyrics,
+                trackID: trackID,
+                viewportHeight: viewportHeight,
+                date: Date()
+            )
+        }
+    }
+
+    private func syncedContent(
+        _ lyrics: SyncedLyrics,
+        trackID: String,
+        viewportHeight: CGFloat,
+        date: Date
+    ) -> some View {
+        let _ = activeSurface.synchronize(
+            snapshot: snapshot,
+            trackID: trackID,
+            lyrics: lyrics,
+            animation: animation,
+            date: date
+        )
+
+        return VStack(spacing: 0) {
+            Spacer(minLength: 0)
+            HillLyricsSurfaceView(lyrics: activeSurface.lyrics)
+                .frame(width: width, height: viewportHeight)
+            Spacer(minLength: 0)
         }
     }
 

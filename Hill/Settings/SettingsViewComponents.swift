@@ -1,9 +1,11 @@
+import Combine
 import SwiftUI
 
 struct MusicSpectrumDetail: View {
     let isEnabled: Bool
+    let monitor: AudioSpectrumMonitor?
 
-    @EnvironmentObject private var audioSpectrumMonitor: AudioSpectrumMonitor
+    @State private var status: MusicSpectrumStatus = .disabled
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -16,11 +18,20 @@ struct MusicSpectrumDetail: View {
                 Spacer(minLength: 4)
 
                 Button("隐私设置") {
-                    audioSpectrumMonitor.openPrivacySettings()
+                    monitor?.openPrivacySettings()
                 }
                 .controlSize(.small)
                 .disabled(!isEnabled)
             }
+        }
+        .onAppear {
+            status = monitor?.status ?? .disabled
+        }
+        .onReceive(
+            monitor?.statusUpdates
+                ?? Empty<MusicSpectrumStatus, Never>().eraseToAnyPublisher()
+        ) { newStatus in
+            status = newStatus
         }
     }
 
@@ -35,7 +46,7 @@ struct MusicSpectrumDetail: View {
                 .fill(statusColor)
                 .frame(width: 6, height: 6)
 
-            Text(audioSpectrumMonitor.status.text)
+            Text(status.text)
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(statusColor)
                 .multilineTextAlignment(.trailing)
@@ -43,7 +54,7 @@ struct MusicSpectrumDetail: View {
     }
 
     private var statusColor: Color {
-        switch audioSpectrumMonitor.status {
+        switch status {
         case .running:
             return .green
         case .starting:

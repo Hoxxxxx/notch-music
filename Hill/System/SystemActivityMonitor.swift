@@ -56,6 +56,7 @@ final class SystemActivityMonitor: NSObject, ObservableObject {
     @Published private(set) var isScreenRecording = false
     @Published private(set) var screenRecordingDetectionSupported = true
     @Published private(set) var isFocusActive = false
+    @Published private(set) var isFocusStatusReadable = true
     @Published private(set) var focusName = ""
     @Published private(set) var isCapsLockOn = false
     @Published private(set) var isCameraActive = false
@@ -74,6 +75,8 @@ final class SystemActivityMonitor: NSObject, ObservableObject {
     private var unlockFailureTask: Task<Void, Never>?
     private var unlockAttemptLog: Process?
     private var unlockTransitionGraceDeadline = Date.distantPast
+    private var focusAssertionsModificationDate: Date?
+    private var focusAssertionsIdentifier: String?
 
     override init() {
         super.init()
@@ -169,6 +172,7 @@ final class SystemActivityMonitor: NSObject, ObservableObject {
         }
 
         refreshCapsLockState()
+        refreshFocusState()
 
         if bool(for: SystemDetectionSettings.cameraDetection, in: defaults) {
             update(\.isCameraActive, Self.cameraIsActive())
@@ -192,9 +196,9 @@ final class SystemActivityMonitor: NSObject, ObservableObject {
         }
 
         if bool(for: SystemDetectionSettings.focusDetection, in: defaults) {
-            let activeModeIdentifier = Self.activeFocusModeIdentifier()
-            update(\.focusName, Self.focusDisplayName(for: activeModeIdentifier))
-            update(\.isFocusActive, activeModeIdentifier != nil)
+            let identifier = focusModeIdentifier()
+            update(\.focusName, Self.focusDisplayName(for: identifier))
+            update(\.isFocusActive, identifier != nil)
         } else {
             update(\.focusName, "")
             update(\.isFocusActive, false)
@@ -214,8 +218,8 @@ final class SystemActivityMonitor: NSObject, ObservableObject {
 
     private func observeSystemChanges() {
         let focusNames = [
-            "com.apple.notificationcenterui.dndState.changed",
-            "com.apple.donotdisturb.state.changed"
+            "_NSDoNotDisturbEnabledNotification",
+            "_NSDoNotDisturbDisabledNotification"
         ]
 
         for name in focusNames {
@@ -405,31 +409,51 @@ final class SystemActivityMonitor: NSObject, ObservableObject {
         self[keyPath: keyPath] = value
     }
 
-    private static func activeFocusModeIdentifier() -> String? {
-        let url = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/DoNotDisturb/DB/Assertions.json")
-        guard let data = try? Data(contentsOf: url),
+    private func focusModeIdentifier() -> String? {
+        let path = Self.focusAssertionsURL.path
+        guard let attributes = try? FileManager.default
+            .attributesOfItem(atPath: path),
+            let modificationDate = attributes[.modificationDate] as? Date else {
+            update(\.isFocusStatusReadable, false)
+            return nil
+        }
+
+        guard modificationDate != focusAssertionsModificationDate else {
+            update(\.isFocusStatusReadable, true)
+            return focusAssertionsIdentifier
+        }
+
+        guard let identifiers = Self.focusAssertionIdentifiers() else {
+            update(\.isFocusStatusReadable, false)
+            return focusAssertionsIdentifier
+        }
+
+        focusAssertionsModificationDate = modificationDate
+        focusAssertionsIdentifier = identifiers.first
+        update(\.isFocusStatusReadable, true)
+        return focusAssertionsIdentifier
+    }
+
+    private static func focusAssertionIdentifiers() -> [String]? {
+        guard let data = try? Data(contentsOf: focusAssertionsURL),
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let stores = root["data"] as? [[String: Any]] else {
             return nil
         }
 
-        for store in stores {
-            guard let assertions = store["storeAssertionRecords"] as? [[String: Any]] else {
-                continue
+        return stores
+            .flatMap { $0["storeAssertionRecords"] as? [[String: Any]] ?? [] }
+            .compactMap {
+                ($0["assertionDetails"] as? [String: Any])?[
+                    "assertionDetailsModeIdentifier"
+                ] as? String
             }
+            .filter { !$0.isEmpty }
+    }
 
-            for assertion in assertions {
-                guard let details = assertion["assertionDetails"] as? [String: Any],
-                      let identifier = details["assertionDetailsModeIdentifier"] as? String,
-                      !identifier.isEmpty else {
-                    continue
-                }
-                return identifier
-            }
-        }
-
-        return nil
+    private static var focusAssertionsURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/DoNotDisturb/DB/Assertions.json")
     }
 
     private static func focusDisplayName(for identifier: String?) -> String {

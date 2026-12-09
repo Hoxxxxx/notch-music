@@ -14,6 +14,189 @@ struct MusicReadResult: Sendable {
     let artworkData: Data?
 }
 
+private struct ITunesSearchResponse: Decodable {
+    let results: [ITunesTrack]
+}
+
+private struct ITunesTrack: Decodable {
+    let trackName: String?
+    let artistName: String?
+    let collectionName: String?
+    let trackTimeMillis: Double?
+    let artworkUrl100: String?
+}
+
+private func normalizedCatalogText(
+    _ value: String,
+    isTitle: Bool = false
+) -> String {
+    var text = value.folding(
+        options: [.diacriticInsensitive, .caseInsensitive, .widthInsensitive],
+        locale: nil
+    )
+    if isTitle {
+        text = text.replacingOccurrences(
+            of: #"\([^)]*\)|\[[^\]]*\]"#,
+            with: " ",
+            options: .regularExpression
+        )
+        text = text.replacingOccurrences(
+            of: #"\s-\s(?:\d{4}\s)?(?:remaster(?:ed)?|live|edit|mix|version|mono|stereo).*$"#,
+            with: " ",
+            options: .regularExpression
+        )
+    }
+    let words = text.components(
+        separatedBy: CharacterSet.alphanumerics.inverted
+    )
+    return words.filter { !$0.isEmpty }.joined(separator: " ")
+}
+
+private func bestCatalogMatch(
+    in results: [ITunesTrack],
+    title: String,
+    artist: String,
+    album: String,
+    duration: Double
+) -> ITunesTrack? {
+    let wantedTitle = normalizedCatalogText(title, isTitle: true)
+    let wantedArtist = normalizedCatalogText(artist)
+    guard !wantedTitle.isEmpty, !wantedArtist.isEmpty else { return nil }
+    let wantedAlbum = normalizedCatalogText(album, isTitle: true)
+
+    func artistMatches(_ candidate: String) -> Bool {
+        guard !candidate.isEmpty else { return false }
+        if candidate == wantedArtist { return true }
+        let paddedCandidate = " \(candidate) "
+        let paddedWanted = " \(wantedArtist) "
+        return paddedCandidate.contains(paddedWanted)
+            || paddedWanted.contains(paddedCandidate)
+    }
+
+    let matches = results.filter { track in
+        !(track.artworkUrl100 ?? "").isEmpty
+            && normalizedCatalogText(
+                track.trackName ?? "",
+                isTitle: true
+            ) == wantedTitle
+            && artistMatches(
+                normalizedCatalogText(track.artistName ?? "")
+            )
+    }
+
+    func rank(_ track: ITunesTrack) -> (Int, Double) {
+        let albumRank = !wantedAlbum.isEmpty
+            && normalizedCatalogText(
+                track.collectionName ?? "",
+                isTitle: true
+            ) == wantedAlbum ? 0 : 1
+        guard duration > 0,
+              let millis = track.trackTimeMillis,
+              millis > 0 else {
+            return (albumRank, .infinity)
+        }
+        return (albumRank, abs(millis / 1000 - duration))
+    }
+
+    return matches.min { rank($0) < rank($1) }
+}
+
+private func makeCatalogSearchURL(query: String) -> URL? {
+    guard !query.trimmingCharacters(in: .whitespaces).isEmpty else {
+        return nil
+    }
+    var components = URLComponents()
+    components.scheme = "https"
+    components.host = "itunes.apple.com"
+    components.path = "/search"
+    components.queryItems = [
+        URLQueryItem(name: "term", value: query),
+        URLQueryItem(name: "media", value: "music"),
+        URLQueryItem(name: "entity", value: "song"),
+        URLQueryItem(name: "limit", value: "10")
+    ]
+    return components.url
+}
+
+actor AppleMusicCatalogArtworkProvider {
+    private let session: URLSession
+    private var lastLookupKey: String?
+    private var cachedArtwork: Data?
+    private var hasCachedLookup = false
+
+    init() {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 8
+        configuration.timeoutIntervalForResource = 12
+        configuration.httpAdditionalHeaders = ["User-Agent": "Hill/1.0"]
+        session = URLSession(configuration: configuration)
+    }
+
+    func artwork(
+        title: String,
+        artist: String,
+        album: String,
+        duration: Double
+    ) async -> Data? {
+        let key = "\(title)|\(artist)|\(album)"
+        if hasCachedLookup, key == lastLookupKey {
+            return cachedArtwork
+        }
+
+        guard let url = makeCatalogSearchURL(
+            query: "\(title) \(artist)"
+        ) else {
+            return nil
+        }
+
+        do {
+            let (data, response) = try await session.data(from: url)
+            guard let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode) else {
+                return nil
+            }
+            let results = try JSONDecoder()
+                .decode(ITunesSearchResponse.self, from: data)
+                .results
+            guard let match = bestCatalogMatch(
+                in: results,
+                title: title,
+                artist: artist,
+                album: album,
+                duration: duration
+            ), let artworkURLString = match.artworkUrl100 else {
+                lastLookupKey = key
+                cachedArtwork = nil
+                hasCachedLookup = true
+                return nil
+            }
+
+            let highResURL = artworkURLString.replacingOccurrences(
+                of: "100x100",
+                with: "600x600"
+            )
+            guard let imageURL = URL(string: highResURL) else {
+                return nil
+            }
+            let (imageData, imageResponse) = try await session.data(
+                from: imageURL
+            )
+            guard let imageHTTP = imageResponse as? HTTPURLResponse,
+                  (200..<300).contains(imageHTTP.statusCode),
+                  !imageData.isEmpty else {
+                return nil
+            }
+
+            lastLookupKey = key
+            cachedArtwork = imageData
+            hasCachedLookup = true
+            return imageData
+        } catch {
+            return nil
+        }
+    }
+}
+
 enum AppleMusicClientError: Error, Sendable {
     case permissionDenied
     case scriptError(String)
@@ -111,6 +294,8 @@ final class AppleMusicClient: @unchecked Sendable {
     private let artworkCacheLimit = 24
     private var artworkCache: [String: Data] = [:]
     private var artworkMisses: Set<String> = []
+    private var lastEmbeddedArtwork: Data?
+    private var lastEmbeddedArtworkAlbum: String?
     private var readScripts: [String: NSAppleScript] = [:]
 
     func read() async -> Result<MusicReadResult?, AppleMusicClientError> {
@@ -161,7 +346,7 @@ final class AppleMusicClient: @unchecked Sendable {
                 from: descriptor,
                 trackID: trackID,
                 state: state,
-                artworkData: artworkData(for: trackID)
+                artworkData: artworkData(for: trackID, album: album)
             )
         )
     }
@@ -183,14 +368,18 @@ final class AppleMusicClient: @unchecked Sendable {
         let trackID = persistentID.isEmpty
             ? "\(title)|\(artist)|\(album)"
             : persistentID
-        let embeddedArtwork = descriptor.atIndex(10)?.data
         let resolvedArtwork: Data?
 
-        if let embeddedArtwork, !embeddedArtwork.isEmpty {
-            cacheArtwork(embeddedArtwork, for: trackID)
-            resolvedArtwork = embeddedArtwork
+        if let embeddedArtwork = descriptor.atIndex(10)?.data,
+           !embeddedArtwork.isEmpty,
+           let accepted = acceptedArtwork(
+               embeddedArtwork,
+               album: album
+           ) {
+            cacheArtwork(accepted, for: trackID)
+            resolvedArtwork = accepted
         } else {
-            resolvedArtwork = artworkData(for: trackID)
+            resolvedArtwork = artworkData(for: trackID, album: album)
         }
 
         return .success(
@@ -226,7 +415,7 @@ final class AppleMusicClient: @unchecked Sendable {
         )
     }
 
-    private func artworkData(for trackID: String) -> Data? {
+    private func artworkData(for trackID: String, album: String) -> Data? {
         if let cached = artworkCache[trackID] {
             return cached
         }
@@ -242,8 +431,23 @@ final class AppleMusicClient: @unchecked Sendable {
             artworkMisses.insert(trackID)
             return nil
         }
+        guard let accepted = acceptedArtwork(data, album: album) else {
+            return nil
+        }
 
-        cacheArtwork(data, for: trackID)
+        cacheArtwork(accepted, for: trackID)
+        return accepted
+    }
+
+    private func acceptedArtwork(_ data: Data?, album: String) -> Data? {
+        guard let data, data.count > 16 else { return nil }
+        if let lastEmbeddedArtworkAlbum,
+           lastEmbeddedArtworkAlbum != album,
+           data == lastEmbeddedArtwork {
+            return nil
+        }
+        lastEmbeddedArtwork = data
+        lastEmbeddedArtworkAlbum = album
         return data
     }
 

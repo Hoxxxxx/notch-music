@@ -7,16 +7,122 @@ struct DeviceConnectionPresentation: Equatable {
     let batteryLevel: Double?
 }
 
+enum ConnectedDeviceKind: String, Equatable {
+    case airPods
+    case headphones
+    case speaker
+    case mouse
+    case keyboard
+    case trackpad
+    case gameController
+    case other
+
+    var symbolName: String {
+        switch self {
+        case .airPods:
+            return "airpods"
+        case .headphones:
+            return "headphones"
+        case .speaker:
+            return "hifispeaker.fill"
+        case .mouse:
+            return "computermouse.fill"
+        case .keyboard:
+            return "keyboard.fill"
+        case .trackpad:
+            return "rectangle.and.hand.point.up.left.fill"
+        case .gameController:
+            return "gamecontroller.fill"
+        case .other:
+            return "dot.radiowaves.left.and.right"
+        }
+    }
+
+    var sortRank: Int {
+        switch self {
+        case .airPods:
+            return 0
+        case .headphones:
+            return 1
+        case .speaker:
+            return 2
+        case .mouse:
+            return 3
+        case .keyboard:
+            return 4
+        case .trackpad:
+            return 5
+        case .gameController:
+            return 6
+        case .other:
+            return 7
+        }
+    }
+}
+
+struct ConnectedDevice: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let kind: ConnectedDeviceKind
+    let airPodsModel: AirPodsModelKind?
+    let batteryLevel: Int?
+    let leftBattery: Int?
+    let rightBattery: Int?
+    let caseBattery: Int?
+
+    var iconName: String {
+        airPodsModel?.systemImage ?? kind.symbolName
+    }
+
+    var leftEarIcon: String {
+        airPodsModel == .airPodsPro ? "airpodpro.left" : "airpod.left"
+    }
+
+    var rightEarIcon: String {
+        airPodsModel == .airPodsPro ? "airpodpro.right" : "airpod.right"
+    }
+
+    var chargingCaseIcon: String {
+        airPodsModel == .airPodsPro
+            ? "airpodspro.chargingcase.wireless.fill"
+            : "airpods.chargingcase.fill"
+    }
+
+    var showsEarBatteryParts: Bool {
+        guard let airPodsModel else { return false }
+        return airPodsModel != .airPodsMax
+    }
+
+    var displayedRowCount: Int {
+        guard showsEarBatteryParts else { return 1 }
+        let partCount = [leftBattery, rightBattery, caseBattery]
+            .compactMap { $0 }
+            .count
+        return max(partCount, 1)
+    }
+
+    var overallBattery: Int? {
+        let ears = [leftBattery, rightBattery].compactMap { $0 }
+        if let lowest = ears.min() {
+            return lowest
+        }
+        return batteryLevel ?? caseBattery
+    }
+}
+
 @MainActor
 final class DeviceConnectionMonitor: ObservableObject {
     private static let keepsAirPodsPresentationVisible = false
 
     @Published private(set) var presentation: DeviceConnectionPresentation?
+    @Published private(set) var connectedDevices: [ConnectedDevice] = []
+    @Published private(set) var isRefreshingDevices = false
 
     private var defaultOutputListener: AudioObjectPropertyListenerBlock?
     private var lastOutputIdentifier: String?
     private var classificationTask: Task<Void, Never>?
     private var hideTask: Task<Void, Never>?
+    private var devicesTask: Task<Void, Never>?
     private var isStarted = false
 
     func start() {
@@ -53,7 +159,11 @@ final class DeviceConnectionMonitor: ObservableObject {
         hideTask = nil
         classificationTask?.cancel()
         classificationTask = nil
+        devicesTask?.cancel()
+        devicesTask = nil
+        isRefreshingDevices = false
         presentation = nil
+        connectedDevices = []
 
         if let defaultOutputListener {
             var address = Self.defaultOutputAddress
@@ -67,6 +177,18 @@ final class DeviceConnectionMonitor: ObservableObject {
         defaultOutputListener = nil
         lastOutputIdentifier = nil
         isStarted = false
+    }
+
+    func refreshConnectedDevices() {
+        guard devicesTask == nil else { return }
+        isRefreshingDevices = true
+        devicesTask = Task { [weak self] in
+            let devices = await Self.loadConnectedDevices()
+            guard !Task.isCancelled, let self else { return }
+            self.connectedDevices = devices
+            self.isRefreshingDevices = false
+            self.devicesTask = nil
+        }
     }
 
     private func defaultOutputDidChange() {
@@ -159,34 +281,9 @@ final class DeviceConnectionMonitor: ObservableObject {
     ) async -> AirPodsConnectionInfo {
         await Task.detached(priority: .utility) {
             guard let deviceUID,
-                  let targetAddress = normalizedDeviceAddress(deviceUID)
+                  let targetAddress = normalizedDeviceAddress(deviceUID),
+                  let sections = bluetoothSections()
             else {
-                return AirPodsConnectionInfo()
-            }
-
-            let process = Process()
-            process.executableURL = URL(
-                fileURLWithPath: "/usr/sbin/system_profiler"
-            )
-            process.arguments = ["SPBluetoothDataType", "-json"]
-
-            let pipe = Pipe()
-            process.standardOutput = pipe
-            process.standardError = FileHandle.nullDevice
-
-            do {
-                try process.run()
-            } catch {
-                return AirPodsConnectionInfo()
-            }
-
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            guard process.terminationStatus == 0,
-                  let json = try? JSONSerialization.jsonObject(with: data)
-                    as? [String: Any],
-                  let sections = json["SPBluetoothDataType"]
-                    as? [[String: Any]] else {
                 return AirPodsConnectionInfo()
             }
 
@@ -204,19 +301,8 @@ final class DeviceConnectionMonitor: ObservableObject {
                                 == targetAddress else {
                             continue
                         }
-                        let rawProductID = details["device_productID"]
-                            as? String
                         return AirPodsConnectionInfo(
-                            productID: rawProductID.flatMap {
-                                UInt16(
-                                    $0.replacingOccurrences(
-                                        of: "0x",
-                                        with: "",
-                                        options: .caseInsensitive
-                                    ),
-                                    radix: 16
-                                )
-                            },
+                            productID: productID(from: details),
                             batteryLevel: batteryLevel(from: details)
                         )
                     }
@@ -224,6 +310,184 @@ final class DeviceConnectionMonitor: ObservableObject {
             }
             return AirPodsConnectionInfo()
         }.value
+    }
+
+    private nonisolated static func loadConnectedDevices() async
+        -> [ConnectedDevice] {
+        await Task.detached(priority: .utility) {
+            guard let sections = bluetoothSections() else { return [] }
+
+            var devices: [ConnectedDevice] = []
+            for section in sections {
+                guard let entries = section["device_connected"]
+                    as? [[String: Any]] else {
+                    continue
+                }
+                for entry in entries {
+                    for (name, value) in entry {
+                        guard let details = value as? [String: Any],
+                              let address = details["device_address"]
+                                as? String else {
+                            continue
+                        }
+                        let battery = batteryPercent(
+                            details["device_batteryLevel"]
+                        )
+                        let left = batteryPercent(
+                            details["device_batteryLevelLeft"]
+                        )
+                        let right = batteryPercent(
+                            details["device_batteryLevelRight"]
+                        )
+                        let caseBattery = batteryPercent(
+                            details["device_batteryLevelCase"]
+                        )
+                        guard battery != nil || left != nil
+                            || right != nil || caseBattery != nil else {
+                            continue
+                        }
+                        let kind = connectedDeviceKind(
+                            name: name,
+                            details: details,
+                            hasEarBattery: left != nil
+                                || right != nil
+                                || caseBattery != nil
+                        )
+                        devices.append(
+                            ConnectedDevice(
+                                id: normalizedDeviceAddress(address)
+                                    ?? address,
+                                name: name,
+                                kind: kind,
+                                airPodsModel: kind == .airPods
+                                    ? AirPodsModelKind.inferred(
+                                        from: name,
+                                        productID: productID(from: details)
+                                    )
+                                    : nil,
+                                batteryLevel: battery,
+                                leftBattery: left,
+                                rightBattery: right,
+                                caseBattery: caseBattery
+                            )
+                        )
+                    }
+                }
+            }
+
+            return devices.sorted {
+                if $0.kind.sortRank != $1.kind.sortRank {
+                    return $0.kind.sortRank < $1.kind.sortRank
+                }
+                return $0.name.localizedStandardCompare($1.name)
+                    == .orderedAscending
+            }
+        }.value
+    }
+
+    private nonisolated static func bluetoothSections()
+        -> [[String: Any]]? {
+        let process = Process()
+        process.executableURL = URL(
+            fileURLWithPath: "/usr/sbin/system_profiler"
+        )
+        process.arguments = ["SPBluetoothDataType", "-json"]
+
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+
+        do {
+            try process.run()
+        } catch {
+            return nil
+        }
+
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0,
+              let json = try? JSONSerialization.jsonObject(with: data)
+                as? [String: Any],
+              let sections = json["SPBluetoothDataType"]
+                as? [[String: Any]] else {
+            return nil
+        }
+        return sections
+    }
+
+    private nonisolated static func connectedDeviceKind(
+        name: String,
+        details: [String: Any],
+        hasEarBattery: Bool
+    ) -> ConnectedDeviceKind {
+        let minorType = (details["device_minorType"] as? String ?? "")
+            .lowercased()
+        let lowerName = name.lowercased()
+        let vendor = (details["device_vendorID"] as? String ?? "")
+            .lowercased()
+
+        if hasEarBattery {
+            return .airPods
+        }
+        if lowerName.contains("airpods")
+            || lowerName.contains("beats")
+            || (vendor.contains("004c") && minorType.contains("headphone")) {
+            return .airPods
+        }
+        if minorType.contains("headphone") || minorType.contains("headset")
+            || lowerName.contains("headphone")
+            || lowerName.contains("耳机") {
+            return .headphones
+        }
+        if minorType.contains("mouse") || lowerName.contains("mouse")
+            || lowerName.contains("鼠标") {
+            return .mouse
+        }
+        if minorType.contains("keyboard") || lowerName.contains("keyboard")
+            || lowerName.contains("键盘") {
+            return .keyboard
+        }
+        if minorType.contains("trackpad") || lowerName.contains("trackpad")
+            || lowerName.contains("触控板") {
+            return .trackpad
+        }
+        if minorType.contains("speaker") || lowerName.contains("speaker")
+            || lowerName.contains("homepod")
+            || lowerName.contains("音箱") {
+            return .speaker
+        }
+        if minorType.contains("game") || minorType.contains("joystick")
+            || minorType.contains("controller")
+            || lowerName.contains("controller") {
+            return .gameController
+        }
+        return .other
+    }
+
+    private nonisolated static func productID(
+        from details: [String: Any]
+    ) -> UInt16? {
+        if let number = details["device_productID"] as? NSNumber {
+            return UInt16(truncatingIfNeeded: number.uint32Value)
+        }
+        guard let rawValue = details["device_productID"] as? String else {
+            return nil
+        }
+        return UInt16(
+            rawValue.replacingOccurrences(
+                of: "0x",
+                with: "",
+                options: .caseInsensitive
+            ),
+            radix: 16
+        )
+    }
+
+    private nonisolated static func batteryPercent(
+        _ rawValue: Any?
+    ) -> Int? {
+        guard let level = batteryPercentage(rawValue) else { return nil }
+        return Int((level * 100).rounded())
     }
 
     private nonisolated static func batteryLevel(

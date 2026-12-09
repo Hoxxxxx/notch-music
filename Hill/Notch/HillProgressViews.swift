@@ -146,9 +146,16 @@ struct AccentProgressSlider: View {
     @State private var isHovering = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private let thumbSize: CGFloat = 14
+    private var thumbSize: CGFloat {
+        style == .classic ? 0 : 14
+    }
+
     private var trackHeight: CGFloat {
         style == .softAurora ? 10 : 5
+    }
+
+    private var interactionHeight: CGFloat {
+        16
     }
 
     var body: some View {
@@ -157,38 +164,22 @@ struct AccentProgressSlider: View {
             let usableWidth = max(width - thumbSize, 0)
             let fraction = valueFraction
             let thumbOffset = usableWidth * fraction
-            let filledWidth = style == .classic
-                ? thumbOffset + thumbSize / 2
-                : width * fraction
+            let filledWidth = width * fraction
             let isActive = isHovering || isEditing
 
             ZStack(alignment: .leading) {
                 Capsule()
                     .fill(
                         style == .classic
-                            ? Color.black.opacity(0.24)
+                            ? Color.white.opacity(isActive ? 0.26 : 0.20)
                             : Color.clear
                     )
                     .frame(height: trackHeight)
-                    .overlay {
-                        if style == .classic {
-                            Capsule()
-                                .strokeBorder(
-                                    Color.white.opacity(0.16),
-                                    lineWidth: 0.55
-                                )
-                        }
-                    }
 
                 if style == .classic {
                     classicFilledTrack
                         .frame(width: filledWidth, height: trackHeight)
                         .clipShape(Capsule())
-                        .shadow(
-                            color: color.opacity(isActive ? 0.48 : 0.3),
-                            radius: isActive ? 6 : 3,
-                            y: 1
-                        )
                 } else {
                     SoftAuroraProgressTrack(
                         color: color,
@@ -208,7 +199,7 @@ struct AccentProgressSlider: View {
                     )
                 }
 
-                if isPlaying {
+                if isPlaying, style == .softAurora {
                     ProgressParticleBurst(
                         color: color,
                         anchorX: thumbOffset + thumbSize / 2,
@@ -219,43 +210,8 @@ struct AccentProgressSlider: View {
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
                 }
-
-                if style == .classic {
-                    ZStack {
-                        Circle()
-                            .fill(color.opacity(isActive ? 0.4 : 0.26))
-                            .frame(width: thumbSize + 9, height: thumbSize + 9)
-                            .blur(radius: isActive ? 4 : 3)
-
-                        Circle()
-                            .fill(color)
-                            .frame(width: thumbSize - 2, height: thumbSize - 2)
-                            .overlay {
-                                Circle()
-                                    .strokeBorder(
-                                        Color.white.opacity(
-                                            isActive ? 0.96 : 0.82
-                                        ),
-                                        lineWidth: 1.2
-                                    )
-                            }
-                            .overlay(alignment: .topLeading) {
-                                Circle()
-                                    .fill(Color.white.opacity(0.72))
-                                    .frame(width: 3.2, height: 3.2)
-                                    .offset(x: 3.2, y: 2.5)
-                            }
-                            .shadow(
-                                color: .black.opacity(0.42),
-                                radius: 3,
-                                y: 1.2
-                            )
-                    }
-                    .scaleEffect(isActive ? 1.12 : 1)
-                    .offset(x: thumbOffset)
-                }
             }
-            .frame(width: width, height: thumbSize)
+            .frame(width: width, height: interactionHeight)
             .contentShape(Rectangle())
             .onHover { hovering in
                 isHovering = hovering
@@ -291,7 +247,7 @@ struct AccentProgressSlider: View {
                     }
             )
         }
-        .frame(height: thumbSize)
+        .frame(height: interactionHeight)
         .opacity(isEnabled ? 1 : 0.5)
         .allowsHitTesting(isEnabled)
         .accessibilityElement()
@@ -309,42 +265,8 @@ struct AccentProgressSlider: View {
     }
 
     private var classicFilledTrack: some View {
-        ZStack(alignment: .topLeading) {
-            Capsule()
-                .fill(
-                    LinearGradient(
-                        stops: [
-                            .init(
-                                color: color.opacity(0.58),
-                                location: 0
-                            ),
-                            .init(color: color, location: 0.58),
-                            .init(
-                                color: color.opacity(0.82),
-                                location: 1
-                            )
-                        ],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    )
-                )
-
-            Capsule()
-                .fill(
-                    LinearGradient(
-                        colors: [
-                            Color.white.opacity(0.32),
-                            Color.white.opacity(0.04),
-                            .clear
-                        ],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    )
-                )
-                .frame(height: 1.2)
-                .padding(.horizontal, 3)
-                .padding(.top, 1.1)
-        }
+        Capsule()
+            .fill(Color.white.opacity(isEditing || isHovering ? 0.92 : 0.84))
     }
 
     private var valueFraction: Double {

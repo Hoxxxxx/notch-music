@@ -19,6 +19,10 @@ enum NotchLayout {
     static let volumeDividerGap: CGFloat = 5
     static let volumeEmptyListHeight: CGFloat = 60
     static let volumePermissionHintHeight: CGFloat = 26
+    static let deviceRowHeight: CGFloat = 38
+    static let deviceRowSpacing: CGFloat = 4
+    static let deviceMaxVisibleRows = 3
+    static let deviceEmptyHeight: CGFloat = 64
     static let volumeMaxExpandedHeight: CGFloat = volumeExpandedHeight(
         appCount: volumeMaxVisibleRows
     )
@@ -78,6 +82,19 @@ enum NotchLayout {
             + listHeight
             + hintHeight
             + volumeBottomPadding
+    }
+
+    static func deviceExpandedHeight(rowCount: Int) -> CGFloat {
+        guard rowCount > 0 else {
+            return expandedTopPadding
+                + deviceEmptyHeight
+                + expandedBottomPadding
+        }
+        let rows = min(rowCount, deviceMaxVisibleRows)
+        return expandedTopPadding
+            + CGFloat(rows) * deviceRowHeight
+            + CGFloat(rows - 1) * deviceRowSpacing
+            + expandedBottomPadding
     }
 
     static func sideHUDWidth(notchWidth: CGFloat) -> CGFloat {

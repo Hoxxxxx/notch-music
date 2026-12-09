@@ -308,6 +308,7 @@ struct LockScreenPlaybackView: View {
     @StateObject private var motionPlayback = MotionArtworkPlaybackModel()
     @EnvironmentObject private var audioSpectrumMonitor:
         AudioSpectrumMonitor
+    @Environment(\.settingsPreviewsActive) private var previewsActive
     @AppStorage(LockScreenPlaybackSettings.backgroundStyleKey)
     private var backgroundStyleRaw =
         LockScreenBackgroundStyle.tintedGlass.rawValue
@@ -552,6 +553,7 @@ struct LockScreenPlaybackView: View {
                             animation: lyricsStyle.configuration(
                                 base: .compact
                             ),
+                            animates: previewsActive,
                             onBack: {
                                 model.showsLyrics = false
                             },
@@ -654,6 +656,7 @@ struct LockScreenPlaybackView: View {
                 )
             }
         }
+        .modifier(ArtworkFade(artwork: snapshot.artwork))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipped()
     }
@@ -679,6 +682,7 @@ struct LockScreenPlaybackView: View {
                     ArtworkPlaceholderNote(size: side)
                 }
             }
+            .modifier(ArtworkFade(artwork: snapshot.artwork))
 
             if motionPlayback.hasArtwork {
                 MotionArtworkVideoLayer(player: motionPlayback.player)
@@ -763,6 +767,7 @@ struct LockScreenPlaybackView: View {
             usesGlassBackButton: true,
             fillsHeight: true,
             animation: animation,
+            animates: previewsActive,
             onBack: {
                 model.showsLyrics = false
             },
@@ -918,7 +923,7 @@ struct LockScreenPlaybackView: View {
 
             LockScreenSpectrumBars(
                 spectrumMonitor: audioSpectrumMonitor,
-                isPlaying: snapshot.isPlaying
+                isPlaying: snapshot.isPlaying && previewsActive
             )
         }
     }
@@ -944,6 +949,7 @@ struct LockScreenPlaybackView: View {
                 ArtworkPlaceholderNote(size: size)
             }
         }
+        .modifier(ArtworkFade(artwork: snapshot.artwork))
         .frame(width: size, height: size)
         .clipShape(shape)
         .shadow(color: .black.opacity(0.28), radius: 3 * scale, y: 1.5 * scale)
@@ -958,7 +964,8 @@ struct LockScreenPlaybackView: View {
             musicMonitor: musicMonitor,
             snapshot: snapshot,
             scale: scale,
-            showsTimeLabels: showsTimeLabels
+            showsTimeLabels: showsTimeLabels,
+            isActive: previewsActive
         )
     }
 
@@ -1166,35 +1173,30 @@ struct LockScreenProgressBar: View {
     let snapshot: MusicSnapshot
     let scale: CGFloat
     var showsTimeLabels = true
+    var isActive = true
 
     @State private var scrubbedPosition: TimeInterval?
     @State private var isEditing = false
 
+    @ViewBuilder
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 0.25)) { context in
-            let position = scrubbedPosition
-                ?? snapshot.elapsed(at: context.date)
+        TimelineView(
+            .animation(minimumInterval: 0.25, paused: !isActive)
+        ) { context in
+            content(
+                position: scrubbedPosition
+                    ?? snapshot.elapsed(at: context.date)
+            )
+        }
+    }
 
-            Group {
-                if showsTimeLabels {
-                    HStack(spacing: 7 * scale) {
-                        Text(formatTime(position))
-                            .frame(width: 26 * scale, alignment: .leading)
+    private func content(position: TimeInterval) -> some View {
+        Group {
+            if showsTimeLabels {
+                HStack(spacing: 7 * scale) {
+                    Text(formatTime(position))
+                        .frame(width: 26 * scale, alignment: .leading)
 
-                        GeometryReader { proxy in
-                            slider(
-                                width: proxy.size.width,
-                                position: position
-                            )
-                        }
-                        .frame(height: 18 * scale)
-
-                        Text(
-                            "-\(formatTime(max(0, snapshot.duration - position)))"
-                        )
-                        .frame(width: 34 * scale, alignment: .trailing)
-                    }
-                } else {
                     GeometryReader { proxy in
                         slider(
                             width: proxy.size.width,
@@ -1202,19 +1204,32 @@ struct LockScreenProgressBar: View {
                         )
                     }
                     .frame(height: 18 * scale)
+
+                    Text(
+                        "-\(formatTime(max(0, snapshot.duration - position)))"
+                    )
+                    .frame(width: 34 * scale, alignment: .trailing)
                 }
+            } else {
+                GeometryReader { proxy in
+                    slider(
+                        width: proxy.size.width,
+                        position: position
+                    )
+                }
+                .frame(height: 18 * scale)
             }
-            .font(
-                .system(
-                    size: 10.5 * scale,
-                    weight: .medium,
-                    design: .rounded
-                )
-            )
-            .monospacedDigit()
-            .foregroundStyle(Color.white.opacity(0.60))
-            .frame(height: 18 * scale)
         }
+        .font(
+            .system(
+                size: 10.5 * scale,
+                weight: .medium,
+                design: .rounded
+            )
+        )
+        .monospacedDigit()
+        .foregroundStyle(Color.white.opacity(0.60))
+        .frame(height: 18 * scale)
     }
 
     private func slider(

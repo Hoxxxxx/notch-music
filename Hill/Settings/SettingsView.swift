@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 private struct SettingsPreviewsActiveKey: EnvironmentKey {
     static let defaultValue = true
@@ -11,6 +12,64 @@ extension EnvironmentValues {
         set { self[SettingsPreviewsActiveKey.self] = newValue }
     }
 }
+
+private struct SettingsPreviewViewport<Content: View>: View {
+    @Environment(\.settingsPreviewsActive) private var outerPreviewsActive
+    @State private var isVisible = false
+
+    private let content: Content
+
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    var body: some View {
+        content
+            .environment(
+                \.settingsPreviewsActive,
+                outerPreviewsActive && isVisible
+            )
+            .onScrollVisibilityChange(threshold: 0.05) { visible in
+                isVisible = visible
+            }
+    }
+}
+
+private struct TopModuleDropDelegate: DropDelegate {
+    let target: NotchContentPage
+    @Binding var dragged: NotchContentPage?
+    @Binding var orderRaw: String
+
+    func dropEntered(info: DropInfo) {
+        guard let dragged, dragged != target else { return }
+
+        var order = TopModuleSettings.order(from: orderRaw)
+        guard let sourceIndex = order.firstIndex(of: dragged),
+              let targetIndex = order.firstIndex(of: target) else {
+            return
+        }
+
+        withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+            order.move(
+                fromOffsets: IndexSet(integer: sourceIndex),
+                toOffset: targetIndex > sourceIndex
+                    ? targetIndex + 1
+                    : targetIndex
+            )
+            orderRaw = TopModuleSettings.encode(order)
+        }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        dragged = nil
+        return true
+    }
+}
+
 enum SettingsCategory: String, CaseIterable, Identifiable {
     case general
     case mouse
@@ -144,12 +203,16 @@ struct SettingsView: View {
     @State private var selectedHUDPage = HUDPage.volume
     @State private var selectedIconSettingsPage = IconSettingsPage.menuBar
     @State private var isPointerInsideSettings = false
+    @State private var isNotchHovering = false
     @State private var selectedMusicControlSlot: Int?
+    @State private var draggedTopModule: NotchContentPage?
     @State private var draftNotchWidthAdjustment = 0
     @State private var draftNotchHeightAdjustment = 0
     @State private var isNotchPreviewing = false
     @State private var aboutConfettiStart: Date?
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.audioSpectrumMonitorReference)
+    private var audioSpectrumMonitorReference
     @EnvironmentObject private var musicMonitor: MusicMonitor
     @EnvironmentObject private var systemActivityMonitor: SystemActivityMonitor
     @EnvironmentObject private var systemHUDController: SystemHUDController
@@ -212,14 +275,20 @@ struct SettingsView: View {
     @AppStorage(MusicControlLayoutSettings.storageKey)
     private var musicControlLayoutRaw =
         MusicControlLayoutSettings.defaultRawValue
+    @AppStorage(TopModuleSettings.orderKey)
+    private var topModuleOrderRaw = TopModuleSettings.defaultOrderRaw
+    @AppStorage(TopModuleSettings.hiddenKey)
+    private var topModuleHiddenRaw = ""
     @AppStorage(ProgressTrackStyle.storageKey)
-    private var progressTrackStyleRaw = ProgressTrackStyle.softAurora.rawValue
+    private var progressTrackStyleRaw = ProgressTrackStyle.classic.rawValue
     @AppStorage(NotchBackgroundSettings.enabled)
     private var notchBackgroundEnabled = true
     @AppStorage(NotchBackgroundSettings.effect)
     private var notchBackgroundEffectRaw = NotchBackgroundEffect.aurora.rawValue
     @AppStorage(NotchBackgroundSettings.alwaysVisible)
     private var notchBackgroundAlwaysVisible = false
+    @AppStorage(NotchThemeColor.storageKey)
+    private var defaultThemeColorHex = NotchThemeColor.defaultHex
     @AppStorage(LockScreenPlaybackSettings.isEnabledKey)
     private var showsLockScreenPlayback = true
     @AppStorage(LockScreenPlaybackSettings.backgroundStyleKey)
@@ -321,12 +390,20 @@ struct SettingsView: View {
         .frame(width: 520, height: 720)
         .environment(
             \.settingsPreviewsActive,
-            isPointerInsideSettings
+            isPointerInsideSettings && !isNotchHovering
         )
         .onHover { hovering in
             if isPointerInsideSettings != hovering {
                 isPointerInsideSettings = hovering
             }
+        }
+        .onReceive(
+            NotificationCenter.default.publisher(
+                for: .notchHoverStateDidChange
+            )
+        ) { notification in
+            isNotchHovering =
+                notification.userInfo?["isHovering"] as? Bool ?? false
         }
         .onAppear {
             musicMonitor.refreshNow()
@@ -361,6 +438,14 @@ struct SettingsView: View {
                 VStack(spacing: 12) {
                     glassCard {
                         iconSettingsSection
+                    }
+
+                    glassCard {
+                        themeColorSection
+                    }
+
+                    glassCard {
+                        topModuleSection
                     }
 
                     glassCard {
@@ -991,12 +1076,14 @@ struct SettingsView: View {
 
             HStack(spacing: 8) {
                 ForEach(LightingHUDStyle.allCases) { style in
-                    LightingStyleButton(
-                        style: style,
-                        speed: selectedLightingSpeed,
-                        isSelected: selectedLightingStyle == style
-                    ) {
-                        lightingHUDStyleRaw = style.rawValue
+                    SettingsPreviewViewport {
+                        LightingStyleButton(
+                            style: style,
+                            speed: selectedLightingSpeed,
+                            isSelected: selectedLightingStyle == style
+                        ) {
+                            lightingHUDStyleRaw = style.rawValue
+                        }
                     }
                 }
             }
@@ -1124,12 +1211,14 @@ struct SettingsView: View {
 
             HStack(spacing: 8) {
                 ForEach(SoundHUDStyle.allCases) { style in
-                    SoundStyleButton(
-                        style: style,
-                        speed: selectedSoundSpeed,
-                        isSelected: selectedSoundStyle == style
-                    ) {
-                        soundHUDStyleRaw = style.rawValue
+                    SettingsPreviewViewport {
+                        SoundStyleButton(
+                            style: style,
+                            speed: selectedSoundSpeed,
+                            isSelected: selectedSoundStyle == style
+                        ) {
+                            soundHUDStyleRaw = style.rawValue
+                        }
                     }
                 }
             }
@@ -1295,15 +1384,17 @@ struct SettingsView: View {
         return Button {
             soundHUDContentRaw = content.rawValue
         } label: {
-            SoundIconPreview(content: content)
-                .frame(height: 38)
-                .padding(4)
-                .frame(maxWidth: .infinity)
-                .settingsSelectionCard(
-                    isSelected: isSelected,
-                    cornerRadius: 12,
-                    selectedBorderOpacity: 0.72
-                )
+            SettingsPreviewViewport {
+                SoundIconPreview(content: content)
+                    .frame(height: 38)
+                    .padding(4)
+                    .frame(maxWidth: .infinity)
+                    .settingsSelectionCard(
+                        isSelected: isSelected,
+                        cornerRadius: 12,
+                        selectedBorderOpacity: 0.72
+                    )
+            }
                 .contentShape(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                 )
@@ -1384,11 +1475,13 @@ struct SettingsView: View {
             .pickerStyle(.segmented)
             .labelsHidden()
 
-            LyricsStylePreview(
-                animation: activeLyricsStyle.configuration(
-                    base: lyricsStyleScope == .notch ? .notch : .compact
+            SettingsPreviewViewport {
+                LyricsStylePreview(
+                    animation: activeLyricsStyle.configuration(
+                        base: lyricsStyleScope == .notch ? .notch : .compact
+                    )
                 )
-            )
+            }
 
             lyricsStyleSlider(
                 title: "字号",
@@ -1522,7 +1615,9 @@ struct SettingsView: View {
             Divider()
                 .opacity(0.5)
 
-            lockScreenPlaybackPreview
+            SettingsPreviewViewport {
+                lockScreenPlaybackPreview
+            }
 
             Text(
                 musicMonitor.snapshot == nil
@@ -1644,6 +1739,90 @@ struct SettingsView: View {
                 applicationIconContent
             }
         }
+    }
+
+    private var themeColorSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionHeader(
+                title: "主题色",
+                systemImage: "paintpalette.fill"
+            )
+
+            HStack {
+                Text("默认主题色")
+                    .font(.system(size: 12, weight: .medium))
+
+                Spacer()
+
+                ColorPicker(
+                    "默认主题色",
+                    selection: defaultThemeColorBinding,
+                    supportsOpacity: false
+                )
+                .labelsHidden()
+            }
+
+            HStack(spacing: 10) {
+                ForEach(ApplicationIconStyle.allCases) { style in
+                    themeColorPresetButton(style)
+                }
+
+                themeColorPresetButton(
+                    hex: "#FFFFFF",
+                    label: "白色"
+                )
+
+                Spacer(minLength: 0)
+            }
+
+            Text("有专辑封面时跟随封面取色；未获取到封面时用于日历高亮和动态背景。")
+                .settingsCaption()
+        }
+    }
+
+    private func themeColorPresetButton(
+        _ style: ApplicationIconStyle
+    ) -> some View {
+        themeColorPresetButton(
+            hex: style.themeColorHex,
+            label: style.displayName
+        )
+    }
+
+    private func themeColorPresetButton(
+        hex: String,
+        label: String
+    ) -> some View {
+        let isSelected = defaultThemeColorHex.caseInsensitiveCompare(
+            hex
+        ) == .orderedSame
+
+        return Button {
+            defaultThemeColorHex = hex
+        } label: {
+            Circle()
+                .fill(NotchThemeColor.color(from: hex))
+                .frame(width: 24, height: 24)
+                .overlay {
+                    Circle()
+                        .strokeBorder(
+                            isSelected
+                                ? Color.accentColor
+                                : Color.primary.opacity(0.16),
+                            lineWidth: isSelected ? 2.5 : 1
+                        )
+                }
+                .shadow(
+                    color: Color.black.opacity(0.18),
+                    radius: 2,
+                    y: 1
+                )
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(label)
+        .accessibilityLabel("主题色 \(label)")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private var iconSettingsPagePicker: some View {
@@ -1783,6 +1962,123 @@ struct SettingsView: View {
 
     private var selectedApplicationIconStyle: ApplicationIconStyle {
         ApplicationIconStyle(rawValue: applicationIconStyleRaw) ?? .ocean
+    }
+
+    private var topModuleOrder: [NotchContentPage] {
+        TopModuleSettings.order(from: topModuleOrderRaw)
+    }
+
+    private var topModuleHidden: Set<NotchContentPage> {
+        TopModuleSettings.hiddenPages(from: topModuleHiddenRaw)
+    }
+
+    private var visibleTopModuleCount: Int {
+        topModuleOrder.filter { !topModuleHidden.contains($0) }.count
+    }
+
+    private var topModuleSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionHeader(
+                title: "顶部模块",
+                systemImage: "square.grid.2x2"
+            )
+
+            VStack(spacing: 8) {
+                ForEach(topModuleOrder, id: \.self) { page in
+                    topModuleRow(page)
+
+                    if page != topModuleOrder.last {
+                        Divider()
+                            .opacity(0.5)
+                    }
+                }
+            }
+
+            Text("拖动右侧手柄调整顺序；左侧最多显示 3 个模块，隐藏其中一个时电池模块会自动前移到左侧。")
+                .settingsCaption()
+
+            HStack {
+                Spacer()
+
+                Button("恢复默认") {
+                    topModuleOrderRaw =
+                        TopModuleSettings.defaultOrderRaw
+                    topModuleHiddenRaw = ""
+                }
+                .controlSize(.small)
+            }
+        }
+    }
+
+    private func topModuleRow(
+        _ page: NotchContentPage
+    ) -> some View {
+        return HStack(spacing: 10) {
+            Image(systemName: page.systemImage)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 18)
+
+            Text(page.title)
+                .font(.system(size: 12, weight: .medium))
+
+            Spacer(minLength: 8)
+
+            Image(systemName: "line.3.horizontal")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.tertiary)
+                .frame(width: 18, height: 18)
+                .contentShape(Rectangle())
+                .help("拖动调整顺序")
+
+            Toggle(
+                "",
+                isOn: topModuleVisibilityBinding(for: page)
+            )
+            .labelsHidden()
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .tint(.accentColor)
+            .disabled(
+                visibleTopModuleCount == 1
+                    && !topModuleHidden.contains(page)
+            )
+        }
+        .contentShape(Rectangle())
+        .onDrag {
+            draggedTopModule = page
+            return NSItemProvider(object: page.rawValue as NSString)
+        }
+        .onDrop(
+            of: [UTType.plainText],
+            delegate: TopModuleDropDelegate(
+                target: page,
+                dragged: $draggedTopModule,
+                orderRaw: $topModuleOrderRaw
+            )
+        )
+    }
+
+    private func topModuleVisibilityBinding(
+        for page: NotchContentPage
+    ) -> Binding<Bool> {
+        Binding(
+            get: {
+                !topModuleHidden.contains(page)
+            },
+            set: { visible in
+                var hidden = topModuleHidden
+                if visible {
+                    hidden.remove(page)
+                } else {
+                    guard visibleTopModuleCount > 1 else { return }
+                    hidden.insert(page)
+                }
+                topModuleHiddenRaw = TopModuleSettings.encode(
+                    hidden: hidden
+                )
+            }
+        )
     }
 
     private var notchBehaviorSection: some View {
@@ -2043,47 +2339,16 @@ struct SettingsView: View {
             ZStack(alignment: .leading) {
                 if style == .classic {
                     Capsule()
-                        .fill(Color.black.opacity(0.3))
+                        .fill(Color.white.opacity(0.20))
                         .frame(height: 5)
-                        .overlay {
-                            Capsule()
-                                .strokeBorder(
-                                    Color.primary.opacity(0.12),
-                                    lineWidth: 0.55
-                                )
-                        }
 
                     Capsule()
-                        .fill(
-                            LinearGradient(
-                                colors: [
-                                    progressTrackAccent.opacity(0.58),
-                                    progressTrackAccent,
-                                    progressTrackAccent.opacity(0.82)
-                                ],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
-                        )
+                        .fill(Color.white.opacity(0.84))
                         .frame(width: fillWidth, height: 5)
-                        .overlay(alignment: .topLeading) {
-                            Capsule()
-                                .fill(Color.white.opacity(0.24))
-                                .frame(height: 1)
-                                .padding(.horizontal, 3)
-                                .padding(.top, 1)
-                        }
-                        .clipShape(Capsule())
-                        .shadow(
-                            color: progressTrackAccent.opacity(0.34),
-                            radius: 3,
-                            y: 1
-                        )
                 } else {
                     SoftAuroraProgressTrack(
                         color: progressTrackAccent,
-                        isPlaying: isPointerInsideSettings
-                            && style == selectedProgressTrackStyle,
+                        isPlaying: false,
                         isActive: false
                     )
                     .frame(width: geometry.size.width, height: 10)
@@ -2099,19 +2364,6 @@ struct SettingsView: View {
                     )
                 }
 
-                if style == .classic {
-                    Circle()
-                        .fill(progressTrackAccent)
-                        .frame(width: 10, height: 10)
-                        .overlay {
-                            Circle()
-                                .strokeBorder(
-                                    Color.white.opacity(0.86),
-                                    lineWidth: 1
-                                )
-                        }
-                        .offset(x: fillWidth - 4)
-                }
             }
             .frame(maxHeight: .infinity)
         }
@@ -2161,7 +2413,7 @@ struct SettingsView: View {
                 ),
                 spacing: 8
             ) {
-                ForEach(NotchBackgroundEffect.allCases) { effect in
+                ForEach(NotchBackgroundEffect.availableCases) { effect in
                     notchBackgroundEffectButton(effect)
                 }
             }
@@ -2250,14 +2502,29 @@ struct SettingsView: View {
     }
 
     private var notchBackgroundAccent: Color {
-        Color(
-            nsColor: musicMonitor.snapshot?.accentColor
-                ?? ArtworkPalette.fallback
+        guard let snapshot = musicMonitor.snapshot,
+              snapshot.artwork != nil else {
+            return NotchThemeColor.color(from: defaultThemeColorHex)
+        }
+        return Color(nsColor: snapshot.accentColor)
+    }
+
+    private var defaultThemeColorBinding: Binding<Color> {
+        Binding(
+            get: {
+                NotchThemeColor.color(from: defaultThemeColorHex)
+            },
+            set: { color in
+                defaultThemeColorHex = NotchThemeColor.hex(from: color)
+            }
         )
     }
 
     private var selectedNotchBackgroundEffect: NotchBackgroundEffect {
-        NotchBackgroundEffect(rawValue: notchBackgroundEffectRaw) ?? .aurora
+        let effect =
+            NotchBackgroundEffect(rawValue: notchBackgroundEffectRaw)
+                ?? .aurora
+        return effect.isAvailable ? effect : .aurora
     }
 
     private var notchBackgroundVisibility:
@@ -2275,14 +2542,15 @@ struct SettingsView: View {
     }
 
     private var selectedProgressTrackStyle: ProgressTrackStyle {
-        ProgressTrackStyle(rawValue: progressTrackStyleRaw) ?? .softAurora
+        ProgressTrackStyle(rawValue: progressTrackStyleRaw) ?? .classic
     }
 
     private var progressTrackAccent: Color {
-        Color(
-            nsColor: musicMonitor.snapshot?.bottomBackgroundColor
-                ?? ArtworkPalette.fallback
-        )
+        guard let snapshot = musicMonitor.snapshot,
+              snapshot.artwork != nil else {
+            return NotchThemeColor.color(from: defaultThemeColorHex)
+        }
+        return Color(nsColor: snapshot.bottomBackgroundColor)
     }
 
     private var musicControlsSection: some View {
@@ -2561,7 +2829,10 @@ struct SettingsView: View {
             Divider()
                 .opacity(0.5)
 
-            MusicSpectrumDetail(isEnabled: musicSpectrumEnabled)
+            MusicSpectrumDetail(
+                isEnabled: musicSpectrumEnabled,
+                monitor: audioSpectrumMonitorReference
+            )
         }
     }
 
@@ -2662,7 +2933,25 @@ struct SettingsView: View {
                 color: focusStatusColor
             )
 
-            Text("通过分布式通知触发检测，并读取本机 Focus 会话状态；不读取通知内容。")
+            if focusDetectionEnabled,
+               !systemActivityMonitor.isFocusStatusReadable {
+                HStack(spacing: 8) {
+                    Text("读取专注状态需要“完全磁盘访问权限”")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.orange)
+
+                    Spacer()
+
+                    Button("去授权") {
+                        openFullDiskAccessSettings()
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                }
+            }
+
+            Text("读取本机 Focus 断言文件判断状态，不读取通知内容；授权后需重启 Hill。")
                 .settingsCaption()
         }
     }
@@ -2930,6 +3219,15 @@ struct SettingsView: View {
         }
     }
 
+    private func openFullDiskAccessSettings() {
+        guard let url = URL(
+            string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
+        ) else {
+            return
+        }
+        NSWorkspace.shared.open(url)
+    }
+
     private func settingToggle(
         title: String,
         detail: String,
@@ -3140,8 +3438,10 @@ struct SettingsView: View {
             systemHUDStyleRaw = style.rawValue
         } label: {
             VStack(spacing: 5) {
-                SystemHUDPreview(style: style)
-                    .frame(height: 48)
+                SettingsPreviewViewport {
+                    SystemHUDPreview(style: style)
+                        .frame(height: 48)
+                }
 
                 Text(style.displayName)
                     .font(.system(size: 9.5, weight: .medium))
@@ -3267,6 +3567,9 @@ struct SettingsView: View {
         if !focusDetectionEnabled {
             return "未启用"
         }
+        guard systemActivityMonitor.isFocusStatusReadable else {
+            return "需要完全磁盘访问权限"
+        }
         guard systemActivityMonitor.isFocusActive else {
             return "活跃 · 无专注模式"
         }
@@ -3276,6 +3579,7 @@ struct SettingsView: View {
 
     private var focusStatusColor: Color {
         guard focusDetectionEnabled else { return .secondary }
+        guard systemActivityMonitor.isFocusStatusReadable else { return .orange }
         return systemActivityMonitor.isFocusActive
             ? Color(red: 0.67, green: 0.54, blue: 1.0)
             : .green
@@ -3318,6 +3622,7 @@ struct SettingsView: View {
 private struct LyricsStylePreview: View {
     let animation: HillLyricsAnimationConfiguration
 
+    @Environment(\.settingsPreviewsActive) private var previewsActive
     @State private var anchor = Date()
 
     var body: some View {
@@ -3338,25 +3643,19 @@ private struct LyricsStylePreview: View {
                     )
 
                 TimelineView(
-                    .periodic(from: .now, by: 1.0 / 30.0)
+                    .animation(
+                        minimumInterval: 1.0 / 30.0,
+                        paused: !previewsActive
+                    )
                 ) { context in
-                    HillLyricsView(
-                        snapshot: LyricsStylePreviewSample.snapshot(
-                            at: LyricsStylePreviewSample.time(
+                    lyricsView(
+                        width: width,
+                        time: previewsActive
+                            ? LyricsStylePreviewSample.time(
                                 at: context.date,
                                 since: anchor
                             )
-                        ),
-                        state: .synced(
-                            trackID: LyricsStylePreviewSample.trackID,
-                            lyrics: LyricsStylePreviewSample.lyrics
-                        ),
-                        width: width,
-                        height: 168,
-                        showsBackButton: false,
-                        animation: animation,
-                        onBack: {},
-                        onRetry: {}
+                            : LyricsStylePreviewSample.idleTime
                     )
                 }
             }
@@ -3370,12 +3669,33 @@ private struct LyricsStylePreview: View {
         }
         .frame(height: 182)
     }
+
+    private func lyricsView(
+        width: CGFloat,
+        time: TimeInterval
+    ) -> some View {
+        HillLyricsView(
+            snapshot: LyricsStylePreviewSample.snapshot(at: time),
+            state: .synced(
+                trackID: LyricsStylePreviewSample.trackID,
+                lyrics: LyricsStylePreviewSample.lyrics
+            ),
+            width: width,
+            height: 168,
+            showsBackButton: false,
+            animation: animation,
+            animates: previewsActive,
+            onBack: {},
+            onRetry: {}
+        )
+    }
 }
 
 private enum LyricsStylePreviewSample {
     static let trackID = "lyrics-style-preview"
     static let lyrics = SyncedLyrics(lines: makeLines())
     static let duration: TimeInterval = (lyrics.lines.last?.end ?? 8) + 0.8
+    static let idleTime: TimeInterval = 2.4
 
     static func time(at date: Date, since anchor: Date) -> TimeInterval {
         let elapsed = max(0, date.timeIntervalSince(anchor))

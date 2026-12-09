@@ -72,6 +72,11 @@ enum ArtworkPalette {
     private static let bottomCache = NSCache<NSString, NSColor>()
     private static let context = CIContext()
 
+    static func invalidate(trackID: String) {
+        cache.removeObject(forKey: trackID as NSString)
+        bottomCache.removeObject(forKey: trackID as NSString)
+    }
+
     static func color(trackID: String, artwork: NSImage?) -> NSColor {
         if let cached = cache.object(forKey: trackID as NSString) {
             return cached

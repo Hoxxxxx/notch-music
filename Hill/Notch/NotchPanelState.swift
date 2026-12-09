@@ -2,6 +2,12 @@ import AppKit
 import Combine
 import Foundation
 
+extension Notification.Name {
+    static let notchHoverStateDidChange = Notification.Name(
+        "NotchMusic.notchHoverStateDidChange"
+    )
+}
+
 @MainActor
 final class NotchPanelState: ObservableObject {
     @Published private(set) var isExpanded = false
@@ -51,7 +57,15 @@ final class NotchPanelState: ObservableObject {
     }
 
     func setHovering(_ hovering: Bool) {
+        let didChange = isHovering != hovering
         isHovering = hovering
+        if didChange {
+            NotificationCenter.default.post(
+                name: .notchHoverStateDidChange,
+                object: nil,
+                userInfo: ["isHovering": hovering]
+            )
+        }
         hoverTask?.cancel()
 
         if isPinnedExpanded {

@@ -194,6 +194,19 @@ enum NotchBackgroundEffect: String, CaseIterable, Identifiable {
             return "rectangle.stack.fill"
         }
     }
+
+    var isAvailable: Bool {
+        switch self {
+        case .gradientWaves, .albumFlow:
+            return false
+        default:
+            return true
+        }
+    }
+
+    static var availableCases: [NotchBackgroundEffect] {
+        allCases.filter(\.isAvailable)
+    }
 }
 
 enum NotchBackgroundSettings {
@@ -202,10 +215,53 @@ enum NotchBackgroundSettings {
     static let alwaysVisible = "NotchMusic.notchBackground.alwaysVisible"
 }
 
-private enum NotchContentPage: String, CaseIterable, Identifiable {
+enum NotchThemeColor {
+    static let storageKey = "NotchMusic.defaultThemeColor"
+    static let defaultHex = "#FFFFFF"
+
+    private static let fallback = NSColor(
+        srgbRed: 1.0,
+        green: 1.0,
+        blue: 1.0,
+        alpha: 1
+    )
+
+    static func color(from rawValue: String) -> Color {
+        Color(nsColor: nsColor(from: rawValue))
+    }
+
+    static func hex(from color: Color) -> String {
+        guard let rgb = NSColor(color).usingColorSpace(.sRGB) else {
+            return defaultHex
+        }
+        let red = Int((min(max(rgb.redComponent, 0), 1) * 255).rounded())
+        let green = Int((min(max(rgb.greenComponent, 0), 1) * 255).rounded())
+        let blue = Int((min(max(rgb.blueComponent, 0), 1) * 255).rounded())
+        return String(format: "#%02X%02X%02X", red, green, blue)
+    }
+
+    private static func nsColor(from rawValue: String) -> NSColor {
+        let value = rawValue
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+        guard value.count == 6,
+              let rgb = UInt32(value, radix: 16) else {
+            return fallback
+        }
+        return NSColor(
+            srgbRed: CGFloat((rgb >> 16) & 0xFF) / 255,
+            green: CGFloat((rgb >> 8) & 0xFF) / 255,
+            blue: CGFloat(rgb & 0xFF) / 255,
+            alpha: 1
+        )
+    }
+}
+
+enum NotchContentPage: String, CaseIterable, Identifiable {
     case music
     case calendar
     case volume
+    case device
 
     var id: String { rawValue }
 
@@ -217,6 +273,8 @@ private enum NotchContentPage: String, CaseIterable, Identifiable {
             return "日历"
         case .volume:
             return "音量"
+        case .device:
+            return "设备"
         }
     }
 
@@ -228,9 +286,76 @@ private enum NotchContentPage: String, CaseIterable, Identifiable {
             return "calendar"
         case .volume:
             return SoundOutputDevice.deviceSymbolName
+        case .device:
+            return "battery.100percent"
         }
     }
 }
+
+enum TopModuleSettings {
+    static let orderKey = "NotchMusic.topModuleOrder"
+    static let hiddenKey = "NotchMusic.topModuleHidden"
+    static let defaultOrder: [NotchContentPage] = [
+        .music,
+        .calendar,
+        .volume,
+        .device
+    ]
+    static let defaultOrderRaw = defaultOrder
+        .map(\.rawValue)
+        .joined(separator: ",")
+
+    static func order(from raw: String) -> [NotchContentPage] {
+        var result: [NotchContentPage] = []
+        for token in raw.split(separator: ",") {
+            guard let page = NotchContentPage(
+                rawValue: String(token)
+            ), !result.contains(page) else {
+                continue
+            }
+            result.append(page)
+        }
+        for page in defaultOrder where !result.contains(page) {
+            result.append(page)
+        }
+        return result
+    }
+
+    static func hiddenPages(from raw: String) -> Set<NotchContentPage> {
+        Set(
+            raw.split(separator: ",").compactMap {
+                NotchContentPage(rawValue: String($0))
+            }
+        )
+    }
+
+    static func encode(_ order: [NotchContentPage]) -> String {
+        order.map(\.rawValue).joined(separator: ",")
+    }
+
+    static func encode(hidden: Set<NotchContentPage>) -> String {
+        defaultOrder
+            .filter(hidden.contains)
+            .map(\.rawValue)
+            .joined(separator: ",")
+    }
+
+    static func visibleOrder(
+        orderRaw: String,
+        hiddenRaw: String
+    ) -> [NotchContentPage] {
+        let order = order(from: orderRaw)
+        let hidden = hiddenPages(from: hiddenRaw)
+        let visible = order.filter { !hidden.contains($0) }
+        return visible.isEmpty ? order : visible
+    }
+}
+
+private let deviceBatteryGreen = Color(
+    red: 0.32,
+    green: 0.95,
+    blue: 0.6
+)
 
 enum ContentPageTransitionDirection {
     case forward
@@ -281,14 +406,20 @@ struct NotchView: View {
     @AppStorage(MusicControlLayoutSettings.storageKey)
     private var musicControlLayoutRaw =
         MusicControlLayoutSettings.defaultRawValue
+    @AppStorage(TopModuleSettings.orderKey)
+    private var topModuleOrderRaw = TopModuleSettings.defaultOrderRaw
+    @AppStorage(TopModuleSettings.hiddenKey)
+    private var topModuleHiddenRaw = ""
     @AppStorage(ProgressTrackStyle.storageKey)
-    private var progressTrackStyleRaw = ProgressTrackStyle.softAurora.rawValue
+    private var progressTrackStyleRaw = ProgressTrackStyle.classic.rawValue
     @AppStorage(NotchBackgroundSettings.enabled)
     private var notchBackgroundEnabled = true
     @AppStorage(NotchBackgroundSettings.effect)
     private var notchBackgroundEffectRaw = NotchBackgroundEffect.aurora.rawValue
     @AppStorage(NotchBackgroundSettings.alwaysVisible)
     private var notchBackgroundAlwaysVisible = false
+    @AppStorage(NotchThemeColor.storageKey)
+    private var defaultThemeColorHex = NotchThemeColor.defaultHex
     @AppStorage(SystemHUDSettings.style)
     private var systemHUDStyleRaw = SystemHUDStyle.customOSD.rawValue
     @AppStorage(SoundHUDSettings.content)
@@ -326,6 +457,8 @@ struct NotchView: View {
         Set<CompactPresentation> = []
     @State private var keepsPausedCompactPresentation = false
     @State private var playbackLingerTask: Task<Void, Never>?
+    @State private var focusPrompt: CompactSystemActivity?
+    @State private var focusPromptTask: Task<Void, Never>?
 
     private let compactExpandedArtworkSize: CGFloat = 118
     private let compactExpandedRowHeight: CGFloat = 22
@@ -389,22 +522,30 @@ struct NotchView: View {
     }
 
     private var accent: Color {
-        Color(nsColor: musicMonitor.snapshot?.accentColor ?? ArtworkPalette.fallback)
+        guard let snapshot = musicMonitor.snapshot,
+              snapshot.artwork != nil else {
+            return NotchThemeColor.color(from: defaultThemeColorHex)
+        }
+        return Color(nsColor: snapshot.accentColor)
     }
 
     private var bottomBackground: Color {
-        Color(
-            nsColor: musicMonitor.snapshot?.bottomBackgroundColor
-                ?? ArtworkPalette.fallback
-        )
+        guard let snapshot = musicMonitor.snapshot,
+              snapshot.artwork != nil else {
+            return NotchThemeColor.color(from: defaultThemeColorHex)
+        }
+        return Color(nsColor: snapshot.bottomBackgroundColor)
     }
 
     private var selectedNotchBackgroundEffect: NotchBackgroundEffect {
-        NotchBackgroundEffect(rawValue: notchBackgroundEffectRaw) ?? .aurora
+        let effect =
+            NotchBackgroundEffect(rawValue: notchBackgroundEffectRaw)
+                ?? .aurora
+        return effect.isAvailable ? effect : .aurora
     }
 
     private var selectedProgressTrackStyle: ProgressTrackStyle {
-        ProgressTrackStyle(rawValue: progressTrackStyleRaw) ?? .softAurora
+        ProgressTrackStyle(rawValue: progressTrackStyleRaw) ?? .classic
     }
 
     private var soundHUDContent: SoundHUDContent {
@@ -568,6 +709,7 @@ struct NotchView: View {
                                 y: glowOffset.y
                             )
                     }
+                    .transition(.opacity)
                     .frame(width: size.width, height: size.height)
                     .mask {
                         Rectangle()
@@ -594,6 +736,12 @@ struct NotchView: View {
                     .animation(
                         artworkAnimation,
                         value: panelState.isExpanded
+                    )
+                    .animation(
+                        .easeOut(duration: 0.24),
+                        value: snapshot.artwork.map {
+                            ObjectIdentifier($0)
+                        }
                     )
                     .task(id: snapshot.trackID) {
                         artworkGlowVisible = false
@@ -814,7 +962,11 @@ struct NotchView: View {
                         )
                 }
             }
-            .frame(width: size.width, height: size.height)
+            .frame(
+                width: size.width,
+                height: size.height,
+                alignment: .topLeading
+            )
             .compositingGroup()
             .clipShape(
                 NotchShape(
@@ -938,12 +1090,16 @@ struct NotchView: View {
             panelState.updateVisibleSize(size)
             syncVolumeHUDSuppression()
             syncLyrics()
+            keepSelectedTopModuleVisible()
         }
         .onChange(of: size) { _, newSize in
             panelState.updateVisibleSize(newSize)
         }
         .onChange(of: selectedContentPage) { _, _ in
             syncVolumeHUDSuppression()
+        }
+        .onChange(of: topModuleHiddenRaw) { _, _ in
+            keepSelectedTopModuleVisible()
         }
         .onChange(of: panelState.isExpanded) { _, isExpanded in
             syncVolumeHUDSuppression()
@@ -976,6 +1132,9 @@ struct NotchView: View {
                     }
                     .map { .activity($0.id) }
             )
+        }
+        .onChange(of: focusChangeSignature) { previous, current in
+            presentFocusChange(from: previous, to: current)
         }
         .onChange(of: musicMonitor.snapshot?.isPlaying) { wasPlaying, isPlaying in
             guard isPlaying == false, wasPlaying == true else {
@@ -1473,6 +1632,57 @@ struct NotchView: View {
         return usesCompactFocusHint ? name : "专注 · \(name)"
     }
 
+    private struct FocusChangeSignature: Equatable {
+        let isActive: Bool
+        let name: String
+    }
+
+    private var focusChangeSignature: FocusChangeSignature {
+        FocusChangeSignature(
+            isActive: systemActivityMonitor.isFocusActive,
+            name: systemActivityMonitor.focusName
+        )
+    }
+
+    private func presentFocusChange(
+        from previous: FocusChangeSignature,
+        to current: FocusChangeSignature
+    ) {
+        guard showsFocusIndicator,
+              previous != current else {
+            return
+        }
+
+        let activity: CompactSystemActivity
+        if current.isActive {
+            let name = current.name.isEmpty ? "专注" : current.name
+            activity = CompactSystemActivity(
+                id: "focusPrompt",
+                icon: "moon.fill",
+                name: usesCompactFocusHint ? name : "专注 · \(name)",
+                tint: Color(red: 0.64, green: 0.53, blue: 1.0),
+                accessibilityLabel: "专注模式 \(name)"
+            )
+        } else {
+            activity = CompactSystemActivity(
+                id: "focusPrompt",
+                icon: "moon",
+                name: "专注已关闭",
+                tint: Color.white.opacity(0.55),
+                accessibilityLabel: "专注模式已关闭"
+            )
+        }
+
+        suppressedCompactPresentations.insert(.activity("focus"))
+        focusPromptTask?.cancel()
+        focusPrompt = activity
+        focusPromptTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 2_400_000_000)
+            guard !Task.isCancelled else { return }
+            focusPrompt = nil
+        }
+    }
+
     private func compactActivityIcon(
         _ activity: CompactSystemActivity
     ) -> some View {
@@ -1501,6 +1711,9 @@ struct NotchView: View {
 
     private var compactSystemActivities: [CompactSystemActivity] {
         var activities: [CompactSystemActivity] = []
+        if let focusPrompt {
+            activities.append(focusPrompt)
+        }
 
         if systemActivityMonitor.isScreenLocked {
             return [
@@ -1593,15 +1806,14 @@ struct NotchView: View {
         label: String
     ) -> some View {
         Image(systemName: systemName)
-            .font(.system(size: 8.5, weight: .semibold))
+            .font(.system(size: 11.5, weight: .semibold))
             .foregroundStyle(tint)
-            .frame(width: 16, height: 16)
-            .background(tint.opacity(0.15), in: Circle())
+            .frame(width: 18, height: 18)
             .accessibilityLabel(label)
     }
 
     private var expandedSystemActivity: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 3) {
             if systemActivityMonitor.isScreenLocked {
                 activityIcon(
                     "lock.fill",
@@ -1659,20 +1871,25 @@ struct NotchView: View {
     }
 
     private var expandedTrailingControls: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 3) {
             if showsBatteryInNotch, let status = batteryMonitor.status {
                 NotchBatteryStatusView(status: status)
+                    .padding(.trailing, 5)
             }
 
             if systemActivityIconCount > 0 {
                 expandedSystemActivity
             }
 
+            ForEach(trailingTopModules) { page in
+                expandedPageButton(for: page)
+            }
+
             Button(action: onOpenSettings) {
                 Image(systemName: "gearshape.fill")
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.72))
-                    .frame(width: 24, height: 24)
+                    .frame(width: 18, height: 18)
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
@@ -1682,32 +1899,74 @@ struct NotchView: View {
         .frame(height: 24, alignment: .center)
     }
 
+    private var visibleTopModules: [NotchContentPage] {
+        TopModuleSettings.visibleOrder(
+            orderRaw: topModuleOrderRaw,
+            hiddenRaw: topModuleHiddenRaw
+        )
+    }
+
+    private var leadingTopModules: [NotchContentPage] {
+        Array(visibleTopModules.prefix(3))
+    }
+
+    private var trailingTopModules: [NotchContentPage] {
+        Array(visibleTopModules.dropFirst(3))
+    }
+
     private var expandedPageSwitcher: some View {
         HStack(spacing: 1) {
-            ForEach(NotchContentPage.allCases) { page in
-                let isSelected = selectedContentPage == page
-
-                Button {
-                    guard page != selectedContentPage,
-                          outgoingContentPage == nil else {
-                        return
-                    }
-                    switchContentPage(to: page)
-                } label: {
-                    Image(systemName: page.systemImage)
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(
-                            isSelected
-                                ? Color.white
-                                : Color.white.opacity(0.42)
-                        )
-                        .frame(width: 24, height: 20)
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .help(page.title)
-                .accessibilityLabel(page.title)
+            ForEach(leadingTopModules) { page in
+                expandedPageButton(for: page)
             }
+        }
+    }
+
+    private func expandedPageButton(
+        for page: NotchContentPage
+    ) -> some View {
+        let isSelected = selectedContentPage == page
+
+        return Button {
+            guard page != selectedContentPage,
+                  outgoingContentPage == nil else {
+                return
+            }
+            switchContentPage(to: page)
+        } label: {
+            expandedPageIcon(for: page, isSelected: isSelected)
+                .font(.system(size: 11.5, weight: .semibold))
+                .frame(width: 24, height: 20)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(page.title)
+        .accessibilityLabel(page.title)
+    }
+
+    @ViewBuilder
+    private func expandedPageIcon(
+        for page: NotchContentPage,
+        isSelected: Bool
+    ) -> some View {
+        if page == .device {
+            Image(systemName: page.systemImage)
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(
+                    isSelected
+                        ? deviceBatteryGreen
+                        : deviceBatteryGreen.opacity(0.42),
+                    isSelected
+                        ? Color.white
+                        : Color.white.opacity(0.42)
+                )
+        } else {
+            Image(systemName: page.systemImage)
+                .foregroundStyle(
+                    isSelected
+                        ? Color.white
+                        : Color.white.opacity(0.42)
+                )
         }
     }
 
@@ -1717,6 +1976,9 @@ struct NotchView: View {
     ) {
         if page == .volume {
             appVolumeMixer.start(refreshImmediately: true)
+        }
+        if page == .device {
+            deviceConnectionMonitor.refreshConnectedDevices()
         }
 
         let currentIndex =
@@ -1750,6 +2012,15 @@ struct NotchView: View {
             outgoingContentPage = nil
             contentPageTransitionProgress = 1
         }
+    }
+
+    private func keepSelectedTopModuleVisible() {
+        let visible = visibleTopModules
+        guard !visible.contains(selectedContentPage),
+              let first = visible.first else {
+            return
+        }
+        switchContentPage(to: first)
     }
 
     private func swipeContentPage(
@@ -1982,6 +2253,33 @@ struct NotchView: View {
                 )
                 .padding(.top, NotchLayout.expandedTopPadding)
                 .padding(.bottom, NotchLayout.volumeBottomPadding)
+        case .device:
+            ConnectedDevicesIslandView(
+                devices: deviceConnectionMonitor.connectedDevices,
+                macBattery: batteryMonitor.status,
+                isRefreshing: deviceConnectionMonitor.isRefreshingDevices,
+                width: width
+                    - NotchLayout.expandedHorizontalPadding * 2,
+                onRefresh: {
+                    deviceConnectionMonitor.refreshConnectedDevices()
+                }
+            )
+                .overlay(alignment: .bottom) {
+                    if connectedDeviceRowCount
+                        > NotchLayout.deviceMaxVisibleRows {
+                        Capsule()
+                            .fill(Color.white.opacity(0.28))
+                            .frame(width: 28, height: 2)
+                            .offset(y: 2)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .padding(
+                    .horizontal,
+                    NotchLayout.expandedHorizontalPadding
+                )
+                .padding(.top, NotchLayout.expandedTopPadding)
+                .padding(.bottom, NotchLayout.expandedBottomPadding)
         }
     }
 
@@ -2139,11 +2437,23 @@ struct NotchView: View {
         panelHeight(for: selectedContentPage)
     }
 
+    private var connectedDeviceRowCount: Int {
+        let macRows = batteryMonitor.status == nil ? 0 : 1
+        return deviceConnectionMonitor.connectedDevices.reduce(macRows) {
+            $0 + $1.displayedRowCount
+        }
+    }
+
     private func panelHeight(
         for page: NotchContentPage
     ) -> CGFloat {
         if page == .volume {
             return volumePanelHeight
+        }
+        if page == .device {
+            return NotchLayout.deviceExpandedHeight(
+                rowCount: connectedDeviceRowCount
+            )
         }
         return NotchLayout.compactExpandedHeight
     }
@@ -2244,7 +2554,11 @@ struct NotchView: View {
                 HStack {
                     Text(timeString(displayedPosition))
                     Spacer()
-                    Text(timeString(snapshot.duration))
+                    Text(
+                        selectedProgressTrackStyle == .classic
+                            ? "-\(timeString(max(0, snapshot.duration - displayedPosition)))"
+                            : timeString(snapshot.duration)
+                    )
                 }
                 .font(.system(size: 9, weight: .medium, design: .monospaced))
                 .monospacedDigit()
@@ -2584,6 +2898,7 @@ struct NotchView: View {
                 ArtworkPlaceholderNote(size: size)
             }
         }
+        .modifier(ArtworkFade(artwork: artwork))
         .frame(width: size, height: size)
         .clipShape(
             RoundedRectangle(
@@ -2704,5 +3019,28 @@ struct ArtworkPlaceholderNote: View {
             .foregroundStyle(Color.white.opacity(0.66))
             .frame(width: size * 0.42, height: size * 0.42)
             .frame(width: size, height: size)
+    }
+}
+
+struct ArtworkFade: ViewModifier {
+    let artwork: NSImage?
+
+    @State private var opacity: Double = 1
+
+    private var artworkID: ObjectIdentifier? {
+        artwork.map { ObjectIdentifier($0) }
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(opacity)
+            .onChange(of: artworkID) { _, _ in
+                opacity = 0
+                DispatchQueue.main.async {
+                    withAnimation(.easeOut(duration: 0.24)) {
+                        opacity = 1
+                    }
+                }
+            }
     }
 }

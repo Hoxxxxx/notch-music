@@ -997,10 +997,9 @@ struct CalendarIslandView: View {
                 }
                 .fixedSize(horizontal: true, vertical: false)
             }
-
-            Spacer(minLength: 0)
         }
         .padding(.horizontal, 5)
+        .frame(maxWidth: .infinity, alignment: .center)
         .frame(height: weatherRowHeight)
     }
 

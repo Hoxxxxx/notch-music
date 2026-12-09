@@ -1,11 +1,24 @@
 import Accelerate
 import AppKit
+import Combine
 import CoreAudio
 import Foundation
+import SwiftUI
 import os
 
 enum MusicSpectrumSettings {
     static let enabled = "NotchMusic.musicSpectrumEnabled"
+}
+
+private struct AudioSpectrumMonitorReferenceKey: EnvironmentKey {
+    static let defaultValue: AudioSpectrumMonitor? = nil
+}
+
+extension EnvironmentValues {
+    var audioSpectrumMonitorReference: AudioSpectrumMonitor? {
+        get { self[AudioSpectrumMonitorReferenceKey.self] }
+        set { self[AudioSpectrumMonitorReferenceKey.self] = newValue }
+    }
 }
 
 enum MusicSpectrumStatus: Equatable {
@@ -45,6 +58,10 @@ final class AudioSpectrumMonitor: ObservableObject {
             return true
         }
         return defaults.bool(forKey: MusicSpectrumSettings.enabled)
+    }
+
+    var statusUpdates: AnyPublisher<MusicSpectrumStatus, Never> {
+        $status.eraseToAnyPublisher()
     }
 
     private var capture: AppleMusicTapCapture?

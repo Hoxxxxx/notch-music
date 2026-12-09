@@ -203,6 +203,21 @@ enum ApplicationIconStyle: String, CaseIterable, Identifiable {
         }
     }
 
+    var themeColorHex: String {
+        switch self {
+        case .violet:
+            return "#9465B6"
+        case .ocean:
+            return "#4894BA"
+        case .sunset:
+            return "#C46A65"
+        case .mint:
+            return "#43A78A"
+        case .rose:
+            return "#C8668C"
+        }
+    }
+
     static func migrateStoredValueIfNeeded() {
         let defaults = UserDefaults.standard
         guard let storedValue = defaults.string(forKey: storageKey) else {
@@ -509,6 +524,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     .environmentObject(musicMonitor)
                     .environmentObject(systemActivityMonitor)
                     .environmentObject(audioSpectrumMonitor)
+                    .environment(
+                        \.audioSpectrumMonitorReference,
+                        audioSpectrumMonitor
+                    )
                     .environmentObject(systemHUDController)
                     .environmentObject(batteryMonitor)
                     .environmentObject(mouseScrollController)
