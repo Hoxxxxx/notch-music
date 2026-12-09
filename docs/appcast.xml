@@ -6,6 +6,28 @@
         <description>Hill 更新日志</description>
         <language>zh-cn</language>
         <item>
+            <title>Version 0.9.0</title>
+            <description><![CDATA[Hill 0.9.0
+
+- 新增设备电量模块：Mac 与蓝牙设备电量，AirPods 左右耳与充电盒独立显示
+- 顶部模块支持拖动排序与显示/隐藏
+- 通用设置新增默认主题色
+- 锁屏新增「胶片海报」样式
+- 设置页预览与频谱刷新优化，减少刘海展开/收起掉帧
+- 优化专辑封面匹配与歌词排版，修复专注模式授权提示
+- 动态背景暂时停用「渐变波浪」和「专辑墙」]]></description>
+            <pubDate>Wed, 09 Dec 2026 02:15:59 +0000</pubDate>
+            <enclosure
+                url="https://github.com/Hoxxxxx/notch-music/releases/download/v0.9.0/Hill-0.9.0.dmg"
+                sparkle:version="12"
+                sparkle:shortVersionString="0.9.0"
+                sparkle:edSignature="W0m5jgbMQ1sE/aA6avy20dzsjFq3mJqjDU4byezz5sz75fI9HI49Iqc/JI5tG7vUgCPKeY3luLZBrbQUXIy4AA=="
+                length="16910517"
+                type="application/octet-stream"
+            />
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+        </item>
+        <item>
             <title>Version 0.8.0</title>
             <description><![CDATA[## Hill 0.8.0
 
