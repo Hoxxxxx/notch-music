@@ -32,6 +32,8 @@ BUILD_DIR="$ROOT/build/release"
 DMG_DIR="$ROOT/dist"
 DMG_NAME="Hill-$VERSION.dmg"
 DMG_PATH="$DMG_DIR/$DMG_NAME"
+PAGES_DMG_DIR="$ROOT/docs/downloads"
+PAGES_DMG_PATH="$PAGES_DMG_DIR/$DMG_NAME"
 
 if [[ ! -x "$SPARKLE_BIN_DIR/sign_update" ]]; then
     echo "错误: 未找到 sign_update 工具 ($SPARKLE_BIN_DIR/sign_update)"
@@ -74,6 +76,8 @@ APP_PATH="$BUILD_DIR/Hill.app"
 echo "==> 打包 DMG..."
 mkdir -p "$DMG_DIR"
 "$ROOT/scripts/create-dmg.sh" "$APP_PATH" "$VERSION" "$DMG_PATH"
+mkdir -p "$PAGES_DMG_DIR"
+cp "$DMG_PATH" "$PAGES_DMG_PATH"
 
 # ---------- 4. Sparkle 签名 ----------
 echo "==> 生成 EdDSA 签名..."
@@ -90,7 +94,7 @@ from datetime import datetime, timezone
 
 path, version, build, tag, dmg, sig, length, notes = sys.argv[1:9]
 pub_date = datetime.now(timezone.utc).strftime('%a, %d %b %Y %H:%M:%S +0000')
-url = f"https://github.com/Hoxxxxx/notch-music/releases/download/{tag}/{dmg}"
+url = f"https://hoxxxxx.github.io/notch-music/downloads/{dmg}"
 item = f'''        <item>
             <title>Version {version}</title>
             <description><![CDATA[{notes}]]></description>
@@ -121,7 +125,7 @@ PYEOF
 # ---------- 6. 提交并创建 Release ----------
 echo "==> 提交版本变更..."
 cd "$ROOT"
-git add docs/appcast.xml Hill.xcodeproj/project.pbxproj
+git add docs/appcast.xml "docs/downloads/$DMG_NAME" Hill.xcodeproj/project.pbxproj
 git commit -m "Release $VERSION (build $NEW_BUILD)" || true
 git push origin main
 git tag -f "$TAG"
