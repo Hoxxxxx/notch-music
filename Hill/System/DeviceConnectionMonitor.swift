@@ -316,6 +316,7 @@ final class DeviceConnectionMonitor: ObservableObject {
         -> [ConnectedDevice] {
         await Task.detached(priority: .utility) {
             guard let sections = bluetoothSections() else { return [] }
+            let activeAirPodsSerials = activeAirPodsSerialNumbers()
 
             var devices: [ConnectedDevice] = []
             for section in sections {
@@ -333,15 +334,28 @@ final class DeviceConnectionMonitor: ObservableObject {
                         let battery = batteryPercent(
                             details["device_batteryLevel"]
                         )
-                        let left = batteryPercent(
+                        var left = batteryPercent(
                             details["device_batteryLevelLeft"]
                         )
-                        let right = batteryPercent(
+                        var right = batteryPercent(
                             details["device_batteryLevelRight"]
                         )
                         let caseBattery = batteryPercent(
                             details["device_batteryLevelCase"]
                         )
+                        if let leftSerial =
+                            details["device_serialNumberLeft"] as? String,
+                           let rightSerial =
+                            details["device_serialNumberRight"] as? String {
+                            let leftIsActive =
+                                activeAirPodsSerials.contains(leftSerial)
+                            let rightIsActive =
+                                activeAirPodsSerials.contains(rightSerial)
+                            if leftIsActive || rightIsActive {
+                                left = leftIsActive ? left : nil
+                                right = rightIsActive ? right : nil
+                            }
+                        }
                         guard battery != nil || left != nil
                             || right != nil || caseBattery != nil else {
                             continue
@@ -413,6 +427,49 @@ final class DeviceConnectionMonitor: ObservableObject {
             return nil
         }
         return sections
+    }
+
+    private nonisolated static func activeAirPodsSerialNumbers()
+        -> Set<String> {
+        let process = Process()
+        process.executableURL = URL(
+            fileURLWithPath: "/usr/sbin/ioreg"
+        )
+        process.arguments = [
+            "-l", "-w", "0", "-r", "-c", "IOHIDUserDevice"
+        ]
+
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+
+        do {
+            try process.run()
+        } catch {
+            return []
+        }
+
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0,
+              let output = String(data: data, encoding: .utf8),
+              let expression = try? NSRegularExpression(
+                pattern: #""SerialNumber"\s*=\s*"([^"]+)""#
+              ) else {
+            return []
+        }
+
+        let range = NSRange(output.startIndex..., in: output)
+        return Set(
+            expression.matches(in: output, range: range).compactMap {
+                match in
+                guard let valueRange = Range(match.range(at: 1), in: output)
+                else {
+                    return nil
+                }
+                return String(output[valueRange])
+            }
+        )
     }
 
     private nonisolated static func connectedDeviceKind(

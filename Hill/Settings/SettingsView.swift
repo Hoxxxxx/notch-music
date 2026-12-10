@@ -445,6 +445,10 @@ struct SettingsView: View {
                     }
 
                     glassCard {
+                        notchBackgroundSection
+                    }
+
+                    glassCard {
                         topModuleSection
                     }
 
@@ -523,10 +527,6 @@ struct SettingsView: View {
 
                             musicSpectrumSection
                         }
-                    }
-
-                    glassCard {
-                        notchBackgroundSection
                     }
 
                     glassCard {
