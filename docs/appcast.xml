@@ -6,6 +6,22 @@
         <description>Hill 更新日志</description>
         <language>zh-cn</language>
         <item>
+            <title>Version 0.9.1</title>
+            <description><![CDATA[- 修复 AirPods 单耳连接时仍显示另一只耳机旧电量
+- 动态背景设置移至「通用」
+- 更新包下载改用 GitHub Pages 直链，提升应用内更新成功率]]></description>
+            <pubDate>Thu, 10 Dec 2026 09:45:00 +0000</pubDate>
+            <enclosure
+                url="https://hoxxxxx.github.io/notch-music/downloads/Hill-0.9.1.dmg"
+                sparkle:version="13"
+                sparkle:shortVersionString="0.9.1"
+                sparkle:edSignature="VIOJOW9Ub0LWh3IUy6h4/H6piAGJaQjASXxOCQkQ4Sa7JsxBaAyWF0INcYemTVHrxNP8vG+b+2nLYBt644k1AA=="
+                length="16916620"
+                type="application/octet-stream"
+            />
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+        </item>
+        <item>
             <title>Version 0.9.0</title>
             <description><![CDATA[Hill 0.9.0
 
