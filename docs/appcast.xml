@@ -6,6 +6,20 @@
         <description>Hill 更新日志</description>
         <language>zh-cn</language>
         <item>
+            <title>Version 0.9.2</title>
+            <description><![CDATA[优化设备电量页刷新与蓝牙查询，减少后台开销；清理编译警告，提升构建稳定性。]]></description>
+            <pubDate>Mon, 21 Dec 2026 07:24:40 +0000</pubDate>
+            <enclosure
+                url="https://hoxxxxx.github.io/notch-music/downloads/Hill-0.9.2.dmg"
+                sparkle:version="14"
+                sparkle:shortVersionString="0.9.2"
+                sparkle:edSignature="CaVdyh56dhRVu9oJCMxMFEF08jecdGu4SgNw+xeZUcnId0cWaKOho6crFJ90s5p11fIchQamwQULGDNoNtnICQ=="
+                length="16917101"
+                type="application/octet-stream"
+            />
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+        </item>
+        <item>
             <title>Version 0.9.1</title>
             <description><![CDATA[- 修复 AirPods 单耳连接时仍显示另一只耳机旧电量
 - 调整通用设置中「动态背景」入口的位置
