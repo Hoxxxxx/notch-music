@@ -636,6 +636,10 @@ private enum CalendarAccessState: Equatable {
     case failed(String)
 }
 
+private struct EventStoreReference: @unchecked Sendable {
+    let store: EKEventStore
+}
+
 @MainActor
 private final class CalendarMonitor: ObservableObject {
     static let shared = CalendarMonitor()
@@ -753,15 +757,15 @@ private final class CalendarMonitor: ObservableObject {
             events = []
             return
         }
-        let store = self.store
+        let eventStore = EventStoreReference(store: self.store)
 
         fetchQueue.async { [weak self] in
-            let predicate = store.predicateForEvents(
+            let predicate = eventStore.store.predicateForEvents(
                 withStart: start,
                 end: end,
                 calendars: nil
             )
-            let matching = store.events(matching: predicate)
+            let matching = eventStore.store.events(matching: predicate)
 
             Task { @MainActor [weak self] in
                 guard let self,

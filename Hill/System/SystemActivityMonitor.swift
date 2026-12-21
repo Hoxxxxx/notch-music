@@ -172,6 +172,10 @@ final class SystemActivityMonitor: NSObject, ObservableObject {
         }
 
         refreshCapsLockState()
+        // Focus 切换没有可靠的公开通知：私有 DND 通知在 macOS 26 的
+        // Focus 模式下不一定发送，低频兜底又不够及时，因此保持每秒
+        // 刷新。文件未变化时 focusModeIdentifier() 只做一次 stat，不读取、
+        // 不解析 JSON。
         refreshFocusState()
 
         if bool(for: SystemDetectionSettings.cameraDetection, in: defaults) {

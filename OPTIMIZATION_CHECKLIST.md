@@ -8,6 +8,41 @@
 > 行号为审查时的位置；代码变动后以文件和函数名为准。
 > 无需处理的项同样勾选，并在标题注明关闭原因。
 
+## 2026-12-11 复审
+
+> 本轮只处理不改变现有体验的优化。使用独立 DerivedData 干净构建通过，Hill 源码 warning 为 0。
+
+- [x] **P1｜设备页自动刷新每 30s 启动两个子进程**（2026-12-11）
+  - 位置：`Hill/Notch/ConnectedDevicesIslandView.swift`、`Hill/System/DeviceConnectionMonitor.swift`
+  - 问题：设备页可见时每 30 秒执行 `system_profiler` 和 `ioreg`；没有 AirPods 时也会执行 `ioreg`。
+  - 完成：自动刷新改为 60 秒，手动刷新入口不变；先解析 `system_profiler`，只有存在 AirPods/Beats 或左右耳序列号候选时才执行 `ioreg`。实测 `system_profiler` 约 0.15s、`ioreg` 约 0.02s。单耳 AirPods 电量逻辑保持不变。
+
+- [x] **P1｜专注状态每秒 stat 一次 Assertions.json**（2026-12-11，同日撤回 30 秒方案）
+  - 位置：`Hill/System/SystemActivityMonitor.swift`
+  - 问题：1 秒主循环仍调用 `refreshFocusState()`，与“仅由 DND 通知和设置变化刷新”的目标不一致。
+  - 完成（撤回）：改为 30 秒兜底后实测发现 Focus 切换不能及时反映，且 `_NSDoNotDisturbEnabledNotification` / `_NSDoNotDisturbDisabledNotification` 在 macOS 26 的 Focus 模式下不可靠，已恢复每 1 秒调用 `refreshFocusState()`。`focusModeIdentifier()` 的 mtime 缓存保留：文件未变化时只做一次 stat，不读取、不解析 JSON，真正的耗电点（每秒解析）仍然不存在。
+  - 注意：读取 `~/Library/DoNotDisturb/DB/Assertions.json` 需要「完全磁盘访问权限」。Debug 构建为 ad-hoc 签名，重新构建后 TCC 授权会失效，需要重新授权后再验证专注状态。
+
+- [x] **P2｜清理 Hill 源码编译警告**（2026-12-11）
+  - 位置：`Hill/App/OnboardingView.swift`、`Hill/Notch/CalendarIslandView.swift`、`Hill/System/AppVolumeMixer.swift`
+  - 完成：补充 `Combine` import；泛型 CoreAudio 读取改用 `withUnsafeMutablePointer(to:)`；EventKit 后台 fetch 通过 `@unchecked Sendable` 引用包装消除非 Sendable 捕获警告，仍只由原串行 fetch 队列访问。干净构建后 Hill 源码 warning 为 0。
+
+- [x] **P2｜版本与下载链接漂移**（2026-12-11）
+  - 位置：`README.md`、`CHANGELOG.md`、`website/index.html`、`docs/appcast.xml`
+  - 完成：README 版本更新为 0.9.1 并注明以 `MARKETING_VERSION` 为准；补 0.9.1 更新日志；官网下载按钮统一指向 GitHub Pages 的 `Hill-0.9.1.dmg`；appcast 的 0.9.1 文案改为“调整通用设置中「动态背景」入口的位置”。`website/` 当前仍为未跟踪目录，未执行 `git add`；官网实际发布路径待确认。
+
+- [ ] **P2｜暂停时仍按 2s 轮询 Apple Music**
+  - 位置：`Hill/Music/MusicMonitor.swift`
+  - 说明：暂停时进度不变，但轮询仍每 2 秒执行一次 AppleScript。可评估在暂停时降频并依赖 `playerInfo` 通知恢复；需要运行验证外部播放、拖动进度和切歌不被漏掉，暂未修改。
+
+- [ ] **P2｜专辑墙缓存封面在主线程解码**
+  - 位置：`Hill/Music/AlbumArtworkLibrary.swift`
+  - 说明：`ensureLoaded()` 首次加载会在主线程读取并解码最多 9 张缓存封面。当前「专辑墙」背景暂时停用，重新启用前应移到后台队列并只在主线程发布结果。
+
+- [ ] **P2｜摄像头与麦克风每秒轮询**
+  - 位置：`Hill/System/SystemActivityMonitor.swift`
+  - 说明：开启对应检测时每秒枚举 CMIO 设备与 CoreAudio 进程。事件驱动改造范围较大，且需验证指示灯延迟，暂保留 1 秒频率。
+
 ## 验证基线
 
 - Debug 构建通过：

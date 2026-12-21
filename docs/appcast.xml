@@ -8,7 +8,7 @@
         <item>
             <title>Version 0.9.1</title>
             <description><![CDATA[- 修复 AirPods 单耳连接时仍显示另一只耳机旧电量
-- 动态背景设置移至「通用」
+- 调整通用设置中「动态背景」入口的位置
 - 更新包下载改用 GitHub Pages 直链，提升应用内更新成功率]]></description>
             <pubDate>Thu, 10 Dec 2026 09:45:00 +0000</pubDate>
             <enclosure

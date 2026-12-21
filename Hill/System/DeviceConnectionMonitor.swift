@@ -316,7 +316,10 @@ final class DeviceConnectionMonitor: ObservableObject {
         -> [ConnectedDevice] {
         await Task.detached(priority: .utility) {
             guard let sections = bluetoothSections() else { return [] }
-            let activeAirPodsSerials = activeAirPodsSerialNumbers()
+            let activeAirPodsSerials =
+                requiresActiveAirPodsSerialScan(sections)
+                ? activeAirPodsSerialNumbers()
+                : []
 
             var devices: [ConnectedDevice] = []
             for section in sections {
@@ -397,6 +400,35 @@ final class DeviceConnectionMonitor: ObservableObject {
                     == .orderedAscending
             }
         }.value
+    }
+
+    private nonisolated static func requiresActiveAirPodsSerialScan(
+        _ sections: [[String: Any]]
+    ) -> Bool {
+        for section in sections {
+            guard let entries = section["device_connected"]
+                as? [[String: Any]] else {
+                continue
+            }
+            for entry in entries {
+                for (name, value) in entry {
+                    guard let details = value as? [String: Any],
+                          details["device_address"] is String else {
+                        continue
+                    }
+                    if details["device_serialNumberLeft"] != nil
+                        || details["device_serialNumberRight"] != nil {
+                        return true
+                    }
+                    let lowerName = name.lowercased()
+                    if lowerName.contains("airpods")
+                        || lowerName.contains("beats") {
+                        return true
+                    }
+                }
+            }
+        }
+        return false
     }
 
     private nonisolated static func bluetoothSections()

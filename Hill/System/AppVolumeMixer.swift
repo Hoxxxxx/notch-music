@@ -548,14 +548,16 @@ final class AppVolumeMixer: ObservableObject {
             mElement: kAudioObjectPropertyElementMain
         )
         var size = UInt32(MemoryLayout<T>.size)
-        return AudioObjectGetPropertyData(
-            object,
-            &address,
-            0,
-            nil,
-            &size,
-            &value
-        ) == noErr
+        return withUnsafeMutablePointer(to: &value) { pointer in
+            AudioObjectGetPropertyData(
+                object,
+                &address,
+                0,
+                nil,
+                &size,
+                pointer
+            ) == noErr
+        }
     }
 
     private static func readString(

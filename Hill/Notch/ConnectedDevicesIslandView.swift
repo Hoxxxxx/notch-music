@@ -33,7 +33,7 @@ struct ConnectedDevicesIslandView: View {
         .task {
             onRefresh()
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 30_000_000_000)
+                try? await Task.sleep(nanoseconds: 60_000_000_000)
                 guard !Task.isCancelled else { return }
                 onRefresh()
             }

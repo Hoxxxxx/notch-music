@@ -135,7 +135,7 @@ xcodebuild \
 - 未签名、未公证的构建可能触发 Gatekeeper 提示。
 - 未签名构建的自动化权限可能因重新构建而需要重新授权。
 - 当前不包含 App Store 分发配置。
-- 当前 Bundle ID 为 `io.github.hoxxxxx.NotchMusic`，版本为 `0.7.0`。
+- 当前 Bundle ID 为 `io.github.hoxxxxx.NotchMusic`，版本为 `0.9.2`（以工程 `MARKETING_VERSION` 为准）。
 
 ## 许可证
 
